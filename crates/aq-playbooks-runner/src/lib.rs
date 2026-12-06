@@ -62,7 +62,7 @@ pub use retention::{GcReport, RetentionPolicy, RetentionState};
 pub use schedules::{BindingSchedules, DeactivatedBinding};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-pub use simulation::{FakeHost, Simulation, SimulationReport};
+pub use simulation::{CallStub, FakeHost, Simulation, SimulationReport};
 use std::collections::{BTreeMap, BTreeSet};
 pub use storage::{MemoryStorage, Storage, StorageError, VersionedState};
 pub use transition::{RecordStorage, TransitionOutcome, TransitionRequest};

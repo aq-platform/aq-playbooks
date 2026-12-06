@@ -1,4 +1,5 @@
 //! Serializable case input and report types.
+pub use aq_playbooks_runner::CallStub;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -14,6 +15,9 @@ pub struct Case {
     /// Per command name, what each call returns, in call order.
     #[serde(default)]
     pub returns: BTreeMap<String, Vec<CaseReturn>>,
+    /// Per callable name, the result of every wait-mode call to it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub calls: BTreeMap<String, CallStub>,
     pub expect: Expectation,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -920,6 +920,7 @@ fn routing_case(name: &str, task: &Task, subject: &Value) -> Case {
                 }],
             ),
         ]),
+        calls: BTreeMap::new(),
         // Every call the run makes, each with its whole input: the read,
         // the question, and the one route the document gives.
         expect: expected_route_calls(task, subject),

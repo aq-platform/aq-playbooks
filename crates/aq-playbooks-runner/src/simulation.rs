@@ -1,6 +1,14 @@
 //! Deterministic host responses and reports for an in-memory engine.
 use super::*;
 
+/// The result a case supplies for an authored wait-mode playbook call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CallStub {
+    pub outcome: String,
+    pub output: Value,
+}
+
 /// Fake dispatch data is keyed by exact command name. Responses are consumed in
 /// order and recorded by the same Engine used by embedded production hosts.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

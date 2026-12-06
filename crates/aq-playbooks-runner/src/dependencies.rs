@@ -51,6 +51,11 @@ impl Resolver<'_> {
             .ok_or_else(|| Error::NotFound(id.into()))?;
         artifact.verify()?;
         check_authority(artifact, self.authority)?;
+        if self.state.case_calls.is_some() {
+            // An offline case runs this artifact alone, using its captured interfaces.
+            self.stack.remove(id);
+            return Ok(());
+        }
         for (name, dependency) in &artifact.content.dependencies {
             let selected = self.select(dependency)?;
             self.check_target(&selected, dependency)?;

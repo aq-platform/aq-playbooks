@@ -235,6 +235,10 @@ pub struct State {
     pub recovery_requests: BTreeMap<String, RecoveryRequest>,
     #[serde(skip)]
     pub protection_available: bool,
+    /// Supplied only by an offline case's in-memory storage.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub case_calls: Option<std::sync::Arc<BTreeMap<String, CallStub>>>,
     /// Cohorts this commit removes from the State, handed to storage as
     /// history in the same commit. Never stored with the State.
     #[serde(skip)]

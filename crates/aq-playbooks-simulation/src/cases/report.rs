@@ -253,6 +253,28 @@ fn inspect_run(
         Some("cancelled") => report
             .problems
             .push(format!("the run was cancelled at step {}.", step_name(run))),
+        Some("blocked")
+            if artifact
+                .content
+                .playbook
+                .steps
+                .get(step_name(run))
+                .is_some_and(|step| matches!(step.op, Operation::Call { .. })) =>
+        {
+            let id = run["id"].as_str().unwrap_or_default();
+            if let Some(reason) = engine
+                .snapshot()?
+                .runs
+                .get(id)
+                .and_then(|r| r.reason.clone())
+            {
+                report.problems.push(reason);
+            } else {
+                report
+                    .problems
+                    .push(format!("the call at step {} is blocked.", step_name(run)));
+            }
+        }
         status => {
             // A run that has returned and waits only for an operation it
             // started to settle (an answer the case leaves pending) is
