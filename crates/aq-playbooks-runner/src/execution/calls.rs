@@ -17,6 +17,12 @@ impl ChildEntry {
 
 impl StepExecution<'_> {
     pub(super) fn call(&mut self, spec: ChildEntry, mode: CallMode, bind: String) -> Result<()> {
+        if mode == CallMode::Wait
+            && let Some(stubs) = &self.state.case_calls
+        {
+            let stub = stubs.get(&spec.dependency).cloned();
+            return self.case_call(spec, bind, stub);
+        }
         let ChildEntry {
             dependency,
             entry,
@@ -68,6 +74,58 @@ impl StepExecution<'_> {
                 .follow(&self.edges, "started")?;
         }
         Ok(())
+    }
+
+    fn case_call(&mut self, spec: ChildEntry, bind: String, stub: Option<CallStub>) -> Result<()> {
+        let at = format!("calls.{:?} at step {}", spec.dependency, self.run.step);
+        let Some(stub) = stub else {
+            self.block_case_call(format!("{at}: give the callable's outcome and output."));
+            return Ok(());
+        };
+        let interface = self
+            .artifact
+            .content
+            .dependencies
+            .get(&spec.dependency)
+            .and_then(|dependency| dependency.interfaces.get(&spec.entry))
+            .ok_or_else(|| invariant(format!("missing interface for {at}")))?;
+        let output = match interface.outcomes.get(&stub.outcome) {
+            Some(schema) => schema.validate(&stub.output),
+            None if matches!(stub.outcome.as_str(), "failed" | "cancelled") => Ok(()),
+            None => {
+                self.block_case_call(format!(
+                    "{at}: entry {:?} has no outcome {:?}.",
+                    spec.entry, stub.outcome
+                ));
+                return Ok(());
+            }
+        };
+        let max_bytes = self
+            .limits
+            .max_payload_bytes
+            .min(self.root_limits.max_payload_bytes);
+        if let Err(error) = output
+            .map_err(Error::from)
+            .and_then(|()| check_bytes(&stub.output, max_bytes))
+        {
+            self.block_case_call(format!(
+                "{at}: invalid output for {:?}: {error}.",
+                stub.outcome
+            ));
+            return Ok(());
+        }
+        let input = known_expr(&spec.input, &self.context)?;
+        check_bytes(&input, max_bytes)?;
+        interface.input.validate(&input)?;
+        self.run.variables.insert(bind, stub.output);
+        self.run
+            .transition(self.state, self.now)
+            .follow(&self.edges, &stub.outcome)
+    }
+
+    fn block_case_call(&mut self, reason: String) {
+        self.run.status = RunStatus::Blocked;
+        self.run.reason = Some(reason);
     }
 
     fn child_artifact(&self, dependency: &str) -> Result<String> {

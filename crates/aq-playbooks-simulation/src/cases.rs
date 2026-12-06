@@ -17,8 +17,10 @@
 //!   it: the clock moves on to each deadline, so the playbook's timeout path
 //!   runs. A run that has returned and waits only for such an operation to
 //!   settle ends, for the case, with the outcome it returned.
-//! - A call the case gives no return for fails the case, naming the step.
-//! - A call the case does not list fails the case, and so does a listed
+//! - A wait-mode playbook call uses the result in `calls` for the callable
+//!   name. A reached call with no stub fails the case, naming the callable.
+//! - A command the case gives no return for fails the case, naming the step.
+//! - A command the case does not list fails the case, and so does a listed
 //!   call the run does not make: `expect.calls` is every call the run makes,
 //!   in order, and each `input` must equal what the playbook sent. A return
 //!   the run never uses fails the case too.
@@ -282,7 +284,7 @@ fn run_within(artifact: &Artifact, case: &Case, limit: usize) -> anyhow::Result<
     if !report.problems.is_empty() {
         return Ok(done(report));
     }
-    let (engine, authority) = case_engine(artifact)?;
+    let (engine, authority) = case_engine(artifact, case)?;
     let mut host = CaseHost::new(artifact, case);
     if let Err(problem) = start_case(&engine, artifact, &case.start, authority) {
         report.problems.push(problem);
@@ -303,9 +305,14 @@ fn run_within(artifact: &Artifact, case: &Case, limit: usize) -> anyhow::Result<
 }
 
 type CaseEngine = Engine<MemoryStorage>;
-fn case_engine(artifact: &Artifact) -> anyhow::Result<(CaseEngine, Authority)> {
+fn case_engine(artifact: &Artifact, case: &Case) -> anyhow::Result<(CaseEngine, Authority)> {
     let playbook = &artifact.content.playbook;
-    let engine = Engine::new(MemoryStorage::default(), "case", "case-runner")?;
+    let storage = if artifact.content.dependencies.is_empty() {
+        MemoryStorage::default()
+    } else {
+        MemoryStorage::with_case_calls(case.calls.clone())
+    };
+    let engine = Engine::new(storage, "case", "case-runner")?;
     engine.install(artifact.clone())?;
     let authority = Authority {
         actor: "case".into(),

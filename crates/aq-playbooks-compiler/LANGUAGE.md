@@ -1,6 +1,6 @@
 # Language reference
 
-This is what `draft.json` may say, and what each diagnostic code means.
+This is what `draft.json` and case files may say, and what each diagnostic code means.
 `GUIDE.md` says how to work, and `CATALOG.md` what each command and event
 of this playbook does. Write a command or an event by its name only, as
 every example here does; the tool fills in its identity.
@@ -155,6 +155,24 @@ tool selects it by its binding, so a new version of it needs no new draft.
         "input": {"op": "object", "fields": {"task": {"op": "ref", "root": "input", "path": ["task"]}}}},
  "edges": {"landed": "done", "conflicted": "failed", "failed": "failed", "cancelled": "failed"}, "on_error": "failed"}
 ```
+
+## Cases
+
+Use the optional `calls` field to supply results for wait-mode playbook calls.
+Each key is the callable name in `record.json` under `callables`, the same
+name the step uses as `dependency`.
+
+```json calls
+{"calls": {"land": {"outcome": "landed", "output": {"sha": "revision-1"}}}}
+```
+
+Each reached call to that name uses the same stub. The simulator binds
+`output` and takes the edge named by `outcome` without starting a child run.
+For an outcome declared by the callee entry, the output must fit its schema.
+Use `{"outcome": "failed", "output": null}` or
+`{"outcome": "cancelled", "output": null}` to exercise those edges. A
+reached call without a stub fails the case and names the callable.
+`returns` and `expect.calls` cover command invocations.
 
 ## Expressions
 

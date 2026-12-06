@@ -486,8 +486,9 @@ document is refused:
 
 ## The case format
 
-A case is one situation in plain words and in data: how the run starts, what
-each command the run calls returns, and what must happen. The owner sees
+A case describes one situation in plain words and data. It gives the start,
+the results of any command invocations and playbook calls, and the expected
+behavior. The owner sees
 each case's `situation` and the outcome it ends with, so write `situation`
 in the owner's words, without step or command names.
 
@@ -556,9 +557,23 @@ The fields:
 
   At most 64 returns per command. A return the run never uses fails the
   case.
+- `calls` (optional) gives each callable's stubbed `outcome` and `output`.
+  Use the callable name from `record.json`, which the call step uses as its
+  `dependency`.
+
+  ```json calls
+  {"calls": {"land": {"outcome": "landed", "output": {"sha": "revision-1"}}}}
+  ```
+
+  The simulator uses the same stub each time it reaches that callable,
+  binds its output, and takes the matching edge without starting a child.
+  Give an output that fits the callee entry's outcome. Use `failed` or
+  `cancelled` with `"output": null` to exercise those edges. A reached call
+  without a stub fails the case and names the callable.
 - `expect.outcome`: the entry outcome the run must end with.
-- `expect.calls`: every call the run makes, in order, each with its whole
-  `input`, compared exactly. `[]` when the run calls nothing.
+- `expect.calls`: every call the run makes, in order, to a command.
+  Give each invocation's whole `input`, compared exactly. Use `[]` for a
+  run with no command invocations.
 
 What `try` reports when a case and the run differ:
 

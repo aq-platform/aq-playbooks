@@ -181,6 +181,7 @@ pub(crate) fn check_licensed_header(
         sequence: _,
         // Not stored.
         protection_available: _,
+        case_calls: _,
         settled: _,
         replay_touched: _,
         released_artifacts: _,
