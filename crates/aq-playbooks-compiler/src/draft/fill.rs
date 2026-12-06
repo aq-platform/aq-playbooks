@@ -1,12 +1,16 @@
 //! Fill the host-pinned playbook fields and source locations.
-use super::contracts::{capability_faults, resolve_registry};
+use super::contracts::{Resolved, capability_faults, resolve_registry};
 use super::*;
 /// Builds the compile input: identities from the catalog, the header and
 /// definitions from the record and facts.
 pub fn fill(ws: &Workspace) -> Result<CompileInput, Vec<Diagnostic>> {
     let draft = parse_draft(ws)?;
     let record = &ws.record;
-    let (registry, capabilities) = resolve_registry(ws, &draft)?;
+    let Resolved {
+        registry,
+        capabilities,
+        callables,
+    } = resolve_registry(ws, &draft)?;
     let mut faults = capability_faults(&draft, &registry, record);
     faults.extend(identity_faults(&draft, record, &capabilities));
     let (source, header_lines) = source_text(
@@ -43,10 +47,27 @@ pub fn fill(ws: &Workspace) -> Result<CompileInput, Vec<Diagnostic>> {
             source_map,
         },
         registry,
-        dependencies: BTreeMap::new(),
+        dependencies: dependencies(callables),
         definitions,
         compiler: COMPILER_VERSION.into(),
     })
+}
+
+/// Each called playbook, selected by its binding from the catalog with an
+/// empty allowlist: any active compatible version, so that re-authoring a
+/// callee does not reseal its callers.
+fn dependencies(
+    callables: BTreeMap<String, CallableDependency>,
+) -> BTreeMap<String, CallableDependency> {
+    callables
+        .into_iter()
+        .map(|(name, mut callable)| {
+            callable.selection = DependencySelection::Catalog {
+                allowed_artifacts: BTreeSet::new(),
+            };
+            (name, callable)
+        })
+        .collect()
 }
 
 fn parse_draft(ws: &Workspace) -> Result<Draft, Vec<Diagnostic>> {

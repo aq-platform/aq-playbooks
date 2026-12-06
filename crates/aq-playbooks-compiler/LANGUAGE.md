@@ -135,8 +135,26 @@ Ends the run with one of the entry's outcomes. No edges, `on_error` null.
 
 ### call
 
-Calling another playbook is not offered to an authoring source (code
-`call`).
+Starts a run of another playbook and waits for it to end. Only the
+playbooks `record.json` offers under `callables` may be called; `CATALOG.md`
+lists them under "Playbooks", each with its entries, their input and their
+outcomes. `dependency` is the name it is offered by, `entry` one of its
+entries, and `input` builds that entry's input. `mode` is `"wait"`: a draft
+may not start a run and go on without it (code `call_mode`).
+
+The step goes on by the outcome the called run ends with, and binds that
+outcome's output to `bind`. `edges` needs one edge for every outcome of the
+entry, an edge for `failed` and one for `cancelled`: those are taken when the
+called run ends without an outcome, and then nothing is bound (code
+`call_edges`). The called playbook runs under this playbook's authority, so
+the capabilities it needs count as this playbook's (code `capability`). The
+tool selects it by its binding, so a new version of it needs no new draft.
+
+```json step
+{"op": {"kind": "call", "dependency": "land", "entry": "main", "mode": "wait", "bind": "landing",
+        "input": {"op": "object", "fields": {"task": {"op": "ref", "root": "input", "path": ["task"]}}}},
+ "edges": {"landed": "done", "conflicted": "failed", "failed": "failed", "cancelled": "failed"}, "on_error": "failed"}
+```
 
 ## Expressions
 
@@ -448,12 +466,25 @@ An event name the record does not allow, in a trigger or a wait. As for
 `unknown_command`.
 
 ### call
-A `call` step. An authoring source is offered no other playbooks: use the
-commands it may use.
+A `call` step names a playbook `record.json` does not offer. The message
+lists the ones it offers, or, when it offers none, the commands it may use
+instead. Call one of them, or give up with `unable` if none can do what the
+sentence asks.
+
+### call_mode
+A `call` step's `mode` is not `"wait"`. A draft may only call a playbook and
+wait for it: set `mode` to `"wait"` and give the step its edges (see
+`call_edges`).
+
+### call_edges
+A `call` step lacks an edge for one of the called entry's outcomes, for
+`failed` or for `cancelled`. The message names the missing ones. Give each
+an edge: `failed` and `cancelled` are taken when the called run ends without
+an outcome.
 
 ### capability
-A command needs a capability the record does not give. Use another command,
-or give up with `unable`.
+A command, or a playbook a `call` step calls, needs a capability the record
+does not give. Use another command or playbook, or give up with `unable`.
 
 ### draft_identity
 The draft sets `id`, `scope` or `required_capabilities` to something else
@@ -465,7 +496,8 @@ A `source_map` entry names no step, or a line outside `source.md`.
 ### draft_limit
 The draft has more than 256 steps, more than 786,432 bytes, or reads values
 of many shapes too often. Shorten it, give literal rows fewer places to be
-read, or ask the owner to split the document.
+read, or hand a part of it to a playbook this source may call (see `call`).
+If none does that part, ask the owner for a playbook that does.
 
 ### expression_limit
 An expression is too large, too deep, or could do too much work; or the
@@ -585,7 +617,8 @@ More than 128 entries or triggers, or no steps at all.
 A trigger `id` is invalid or used twice.
 
 ### unknown_interface
-A trigger names an entry the draft does not have.
+A trigger names an entry the draft does not have, or a `call` step an entry
+the called playbook does not have (`CATALOG.md` lists its entries).
 
 ### authority
 A command or event is not offered in the playbook's scope. Host, unless the
@@ -653,7 +686,8 @@ Host: the playbook cannot be encoded canonically.
 Host: the playbook cannot be sealed.
 
 ### dependency
-A callable dependency is invalid. An authoring draft has none (see `call`).
+Host: a playbook `record.json` offers under `callables` is invalid, for
+example in another scope. No draft can fix that: give up with `unable`.
 
 ### dependency_selection
 As `dependency`.

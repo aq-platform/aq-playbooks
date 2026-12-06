@@ -88,6 +88,12 @@ pub struct SourceRecord {
     pub capabilities: BTreeSet<String>,
     /// The version every captured fact is recorded with.
     pub facts_version: String,
+    /// Playbooks the source may call in `wait` mode, keyed by the name a
+    /// draft's `call` step gives as `dependency`. The tool fills each one a
+    /// draft calls as a catalog dependency with an empty allowlist, so that
+    /// re-authoring a callee does not reseal its callers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub callables: BTreeMap<String, CallableDependency>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -372,7 +378,7 @@ fn list(names: &BTreeSet<String>) -> String {
 
 /// A draft past the step or byte bound, refused before any other work.
 fn draft_limits(steps: usize, bytes: usize) -> Vec<Diagnostic> {
-    let advice = "Shorten it: one step per decision, with `lookup` and `let` for tables instead of chains of steps. A draft cannot call other playbooks, so if the document needs more than that, ask the owner to split the document.";
+    let advice = "Shorten it: one step per decision, with `lookup` and `let` for tables instead of chains of steps. If the document needs more than that, hand a part of it to a playbook this source may call (`CATALOG.md` lists them) with a `call` step; if none does that part, ask the owner for a playbook that does.";
     let mut faults = vec![];
     if steps > MAX_DRAFT_STEPS {
         faults.push(Diagnostic::error(
@@ -484,6 +490,7 @@ pub fn unfill(artifact: &Artifact) -> Value {
         events: BTreeSet::new(),
         capabilities: BTreeSet::new(),
         facts_version: String::new(),
+        callables: BTreeMap::new(),
     };
     let (_, header_lines) = source_text(&record, &header.interfaces, &header.definitions, "");
     let steps = p

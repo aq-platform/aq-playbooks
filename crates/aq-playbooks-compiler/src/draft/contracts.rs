@@ -51,10 +51,79 @@ fn allowed_name(
     ))
 }
 
-pub(super) fn resolve_registry(
-    ws: &Workspace,
-    draft: &Draft,
-) -> Result<(Registry, BTreeSet<String>), Vec<Diagnostic>> {
+/// What a draft's contract names resolve to: the retained registry, the
+/// capabilities its commands and callees require, and the playbooks it calls.
+pub(super) struct Resolved {
+    pub registry: Registry,
+    pub capabilities: BTreeSet<String>,
+    pub callables: BTreeMap<String, CallableDependency>,
+}
+
+/// A call to a playbook the record does not offer, listing the ones it does.
+fn unoffered_call(
+    record: &SourceRecord,
+    commands_allowed: &BTreeSet<&String>,
+    dependency: &str,
+    path: &str,
+) -> Diagnostic {
+    let message = if record.callables.is_empty() {
+        format!(
+            "{path}: calls playbook {dependency:?}, but this source is offered no callable playbooks. Use the commands it may use instead: {}.",
+            list(&commands_allowed.iter().map(|n| (*n).clone()).collect())
+        )
+    } else {
+        format!(
+            "{path}: calls playbook {dependency:?}, which this source is not offered. Call one of the playbooks it is offered: {}.",
+            list(&record.callables.keys().cloned().collect())
+        )
+    };
+    Diagnostic::error("call", &at(DRAFT_FILE, path), message)
+}
+
+/// A wait-mode call goes on by the callee's outcome, or by `failed` or
+/// `cancelled` when the run it started ends without one: each needs an edge.
+fn call_edge_faults(
+    name: &str,
+    step: &DraftStep,
+    callable: &CallableDependency,
+    entry: &str,
+    mode: &CallMode,
+) -> Option<Diagnostic> {
+    if *mode != CallMode::Wait {
+        return None;
+    }
+    // An entry the callee lacks is reported by validation (`unknown_interface`).
+    let outcomes: BTreeSet<String> = callable
+        .interfaces
+        .get(entry)
+        .map(|i| i.outcomes.keys().cloned().collect())
+        .unwrap_or_default();
+    let needed: BTreeSet<String> = outcomes
+        .into_iter()
+        .chain(["failed".to_string(), "cancelled".to_string()])
+        .collect();
+    let missing: BTreeSet<String> = needed
+        .iter()
+        .filter(|edge| !step.edges.contains_key(*edge))
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let path = format!("steps.{name}.edges");
+    Some(Diagnostic::error(
+        "call_edges",
+        &at(DRAFT_FILE, &path),
+        format!(
+            "{path}: the call to playbook {:?} has no edge for {}. A call in mode \"wait\" needs an edge for each of its outcomes, and for `failed` and `cancelled` (its run ended without an outcome): {}.",
+            callable.binding,
+            list(&missing),
+            list(&needed)
+        ),
+    ))
+}
+
+pub(super) fn resolve_registry(ws: &Workspace, draft: &Draft) -> Result<Resolved, Vec<Diagnostic>> {
     let record = &ws.record;
     let mut faults = host_catalog_faults(ws);
     let commands_allowed: BTreeSet<&String> = record
@@ -69,6 +138,7 @@ pub(super) fn resolve_registry(
         .collect();
     let mut commands = BTreeSet::new();
     let mut events = BTreeSet::new();
+    let mut callables = BTreeMap::new();
     for (name, step) in &draft.steps {
         match &step.op {
             Operation::Invoke { command, .. } => {
@@ -85,16 +155,30 @@ pub(super) fn resolve_registry(
                 faults.extend(allowed_name("event", event, &events_allowed, &path));
                 events.insert(event.clone());
             }
-            Operation::Call { dependency, .. } => {
+            Operation::Call {
+                dependency,
+                entry,
+                mode,
+                ..
+            } => {
                 let path = format!("steps.{name}.op");
-                faults.push(Diagnostic::error(
-                    "call",
-                    &at(DRAFT_FILE, &path),
-                    format!(
-                        "{path}: calls playbook {dependency:?}, but this source is offered no callable playbooks. Use the commands it may use instead: {}.",
-                        list(&commands_allowed.iter().map(|n| (*n).clone()).collect())
-                    ),
-                ));
+                let Some(callable) = record.callables.get(dependency) else {
+                    faults.push(unoffered_call(record, &commands_allowed, dependency, &path));
+                    continue;
+                };
+                if *mode != CallMode::Wait {
+                    let path = format!("{path}.mode");
+                    faults.push(Diagnostic::error(
+                        "call_mode",
+                        &at(DRAFT_FILE, &path),
+                        format!(
+                            "{path}: calls playbook {dependency:?} in mode {}; a draft may call a playbook only in mode \"wait\", which waits for the run it starts to end.",
+                            serde_json::to_string(mode).unwrap_or_default()
+                        ),
+                    ));
+                }
+                faults.extend(call_edge_faults(name, step, callable, entry, mode));
+                callables.insert(dependency.clone(), callable.clone());
             }
             _ => {}
         }
@@ -107,8 +191,18 @@ pub(super) fn resolve_registry(
     if !faults.is_empty() {
         return Err(faults);
     }
-    retain_registry(&ws.catalog, &commands, &events)
-        .map_err(|e| vec![Diagnostic::error("catalog", CATALOG_FILE, format!("{e}."))])
+    let (registry, mut capabilities) = retain_registry(&ws.catalog, &commands, &events)
+        .map_err(|e| vec![Diagnostic::error("catalog", CATALOG_FILE, format!("{e}."))])?;
+    // A callee runs under the caller's authority: the caller requires every
+    // capability its callees use.
+    for callable in callables.values() {
+        capabilities.extend(callable.capabilities.iter().cloned());
+    }
+    Ok(Resolved {
+        registry,
+        capabilities,
+        callables,
+    })
 }
 
 fn host_catalog_faults(ws: &Workspace) -> Vec<Diagnostic> {
@@ -164,8 +258,8 @@ pub(super) fn capability_faults(
     record: &SourceRecord,
 ) -> Vec<Diagnostic> {
     let mut faults = vec![];
-    // Each invoked command, with what its asynchronous completion adds, may
-    // need only capabilities the record allows.
+    // Each invoked command, with what its asynchronous completion adds, and
+    // each called playbook may need only capabilities the record allows.
     for (name, step) in &draft.steps {
         if let Operation::Invoke { command, .. } = &step.op {
             let command = &command.name;
@@ -179,6 +273,28 @@ pub(super) fn capability_faults(
                     &at(DRAFT_FILE, &path),
                     format!(
                         "{path}: {command} needs the capabilities {}, which this source may not use (it may use: {}). Use another command.",
+                        list(&missing),
+                        list(&record.capabilities)
+                    ),
+                ));
+            }
+        }
+        if let Operation::Call { dependency, .. } = &step.op {
+            let needed = record
+                .callables
+                .get(dependency)
+                .map(|c| &c.capabilities)
+                .cloned()
+                .unwrap_or_default();
+            let missing: BTreeSet<String> =
+                needed.difference(&record.capabilities).cloned().collect();
+            if !missing.is_empty() {
+                let path = format!("steps.{name}.op.dependency");
+                faults.push(Diagnostic::error(
+                    "capability",
+                    &at(DRAFT_FILE, &path),
+                    format!(
+                        "{path}: playbook {dependency:?} runs under this playbook's authority and needs the capabilities {}, which this source may not use (it may use: {}). Call another playbook, or use the commands this source may use.",
                         list(&missing),
                         list(&record.capabilities)
                     ),

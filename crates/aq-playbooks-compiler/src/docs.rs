@@ -13,12 +13,13 @@
 //! run the authoring tools in, to see how a document becomes a playbook.
 //! They live inside the crate, so that a copy of `crates/` builds it.
 //! `aq-playbooks examples --output DIR` writes them out.
-use crate::draft::retain_registry;
+use crate::draft::{SourceRecord, retain_registry};
 use aq_playbooks_model::{
-    CatalogExtension, CommandContract, EventContract, Recovery, Registry, Schema,
+    CallableDependency, CatalogExtension, CommandContract, EventContract, Recovery, Registry,
+    Schema,
 };
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How to turn a document into a playbook: the workflow, when to ask or give
 /// up, the rules for a draft, the case format and the limits.
@@ -118,6 +119,81 @@ pub fn catalog_2_3(
 /// pinned catalog lacks, and notes that do not cover a contract exactly.
 pub fn catalog(commands: &BTreeSet<String>, events: &BTreeSet<String>) -> Result<String, String> {
     catalog_with_extensions(&catalog_registry(), CATALOG_NOTES, commands, events, &[])
+}
+
+/// `CATALOG.md` for a source's record: [`catalog`] of the commands and
+/// events it may use, then [`callables`] for the playbooks it may call. A
+/// record that offers no playbook gets exactly [`catalog`].
+pub fn record_catalog(record: &SourceRecord) -> Result<String, String> {
+    let mut out = catalog(&record.commands, &record.events)?;
+    out.push_str(&callables(&record.callables));
+    Ok(out)
+}
+
+/// The `CATALOG.md` section on the playbooks a source may call: one section
+/// per callable, keyed by the name a `call` step gives as `dependency`, with
+/// each entry's input fields, outcomes and output fields. Empty when none is
+/// offered, so a host can append it to any rendered catalog.
+pub fn callables(callables: &BTreeMap<String, CallableDependency>) -> String {
+    if callables.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "\n## Playbooks\n\nThe playbooks this playbook may call. Call one with a `call` step: \
+         `dependency` is the name below, `entry` one of its entries and `mode` `\"wait\"`. The \
+         step goes on by the outcome the called run ends with, binding its output, and needs an \
+         edge for each outcome below, and for `failed` and `cancelled` (the run ended without \
+         an outcome). The called playbook runs under this playbook's authority, so its \
+         capabilities count as this playbook's.\n",
+    );
+    for (name, callable) in callables {
+        out.push_str(&callable_section(name, callable));
+    }
+    out
+}
+
+fn callable_section(name: &str, c: &CallableDependency) -> String {
+    let capabilities = if c.capabilities.is_empty() {
+        "none".to_string()
+    } else {
+        c.capabilities
+            .iter()
+            .map(|k| format!("`{k}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut out = format!(
+        "\n### `{name}`\n\nThe playbook `{}`. Needs: {capabilities}.\n",
+        c.binding
+    );
+    for (entry, interface) in &c.interfaces {
+        out.push_str(&format!(
+            "\n#### Entry `{entry}`\n\nInput: {}.\n\n",
+            short_type(&interface.input)
+        ));
+        if let Schema::Object { properties, .. } = &interface.input {
+            out.push_str("| Input field | Type |\n| --- | --- |\n");
+            for (field, schema) in properties {
+                out.push_str(&format!("| `{field}` | {} |\n", short_type(schema)));
+            }
+            out.push('\n');
+        }
+        out.push_str("| Outcome | Output field | Type |\n| --- | --- | --- |\n");
+        for (outcome, schema) in &interface.outcomes {
+            match schema {
+                Schema::Object { properties, .. } if !properties.is_empty() => {
+                    for (field, field_schema) in properties {
+                        out.push_str(&format!(
+                            "| `{outcome}` | `{field}` | {} |\n",
+                            short_type(field_schema)
+                        ));
+                    }
+                }
+                _ => out.push_str(&format!("| `{outcome}` | | {} |\n", short_type(schema))),
+            }
+        }
+    }
+    out
 }
 
 /// Render the selected base contracts and an authoring section for each

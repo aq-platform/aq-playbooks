@@ -280,6 +280,7 @@ fn a_delivery_playbook_can_judge_an_unchanged_result() {
             events: strings(&["aq.work.result_ready"]),
             capabilities,
             facts_version: "test-1".into(),
+            callables: Default::default(),
         },
         catalog: catalog::catalog_v2_6(),
         facts: Default::default(),
