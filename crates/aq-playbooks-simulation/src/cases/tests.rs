@@ -49,6 +49,7 @@ fn sealed(registrations: Registrations<'_>, draft: Value) -> Artifact {
             events: strings(registrations.events),
             capabilities: strings(registrations.capabilities),
             facts_version: "settings-1".into(),
+            callables: Default::default(),
         },
         catalog: serde_json::from_str::<Registry>(REGISTRY_2_2).unwrap(),
         facts: facts(),

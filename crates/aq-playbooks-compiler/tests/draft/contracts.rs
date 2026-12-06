@@ -140,6 +140,153 @@ fn calls_offer_the_available_commands() {
     );
 }
 
+/// A playbook the routing source may call: it lands a task, under the
+/// caller's `work.read` capability.
+fn land() -> CallableDependency {
+    CallableDependency {
+        binding: "aq.land".into(),
+        // Whatever the host records, the draft selects it from the catalog.
+        selection: DependencySelection::Exact,
+        artifact: hash_bytes(b"land"),
+        interfaces: BTreeMap::from([(
+            "main".into(),
+            EntryPoint {
+                input: task(),
+                outcomes: BTreeMap::from([
+                    (
+                        "landed".into(),
+                        Schema::object(BTreeMap::from([("sha".into(), Schema::string(64))])),
+                    ),
+                    ("conflicted".into(), Schema::Null),
+                ]),
+                start: "land".into(),
+            },
+        )]),
+        capabilities: strings(&["work.read"]),
+        scope: "project".into(),
+        dependencies: BTreeSet::new(),
+    }
+}
+
+/// The routing draft with a wait-mode call to `land` between `read` and
+/// `route`, offered as `offered`.
+fn calling(offered: &str, mode: &str) -> Workspace {
+    let mut ws = workspace();
+    ws.record.callables = BTreeMap::from([(offered.to_string(), land())]);
+    ws.draft["steps"]["read"]["edges"]["read"] = json!("land");
+    ws.draft["steps"]["land"] = json!({
+        "op": {"kind": "call", "dependency": "land", "entry": "main", "mode": mode, "bind": "landing",
+               "input": {"op": "object", "fields": {"task": reference("input", &["task"])}}},
+        "edges": {"landed": "route", "conflicted": "failed", "failed": "failed", "cancelled": "failed"},
+        "on_error": "failed"});
+    ws
+}
+
+#[test]
+fn call_to_an_offered_playbook_fills_a_catalog_dependency() {
+    let ws = calling("land", "wait");
+    let input = fill(&ws).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(
+        input.dependencies.keys().collect::<Vec<_>>(),
+        vec!["land"],
+        "only the playbooks a draft calls are filled"
+    );
+    assert_eq!(
+        input.dependencies["land"].selection,
+        DependencySelection::Catalog {
+            allowed_artifacts: BTreeSet::new()
+        }
+    );
+    assert_eq!(
+        input.dependencies["land"],
+        CallableDependency {
+            selection: input.dependencies["land"].selection.clone(),
+            ..land()
+        }
+    );
+    // The draft checks and seals: the callee's capabilities are covered.
+    assert!(check(&ws).is_empty(), "{:#?}", check(&ws));
+    let sealed = seal(&ws).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(
+        sealed.content.dependencies["land"].selection,
+        DependencySelection::Catalog {
+            allowed_artifacts: BTreeSet::new()
+        }
+    );
+    // A record that offers a playbook the draft does not call fills none.
+    let mut unused = workspace();
+    unused.record.callables = BTreeMap::from([("land".to_string(), land())]);
+    assert!(fill(&unused).unwrap().dependencies.is_empty());
+}
+
+#[test]
+fn a_callee_needing_a_capability_the_source_lacks_is_refused() {
+    let mut ws = calling("land", "wait");
+    let callee = ws.record.callables.get_mut("land").unwrap();
+    callee.capabilities = strings(&["judgment.assess"]);
+    let diagnostics = check(&ws);
+    assert!(
+        has(
+            &diagnostics,
+            ("capability", "draft.json:steps.land.op.dependency")
+        ),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn call_to_an_unoffered_playbook_is_refused() {
+    let ws = calling("other", "wait");
+    let diagnostics = check(&ws);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    let d = &diagnostics[0];
+    assert_eq!(
+        (d.code.as_str(), d.path.as_str()),
+        ("call", "draft.json:steps.land.op")
+    );
+    assert!(d.message.contains("other"), "{}", d.message);
+    assert!(d.message.contains("\"land\""), "{}", d.message);
+}
+
+#[test]
+fn owned_async_and_independent_calls_are_refused() {
+    for mode in ["owned_async", "independent"] {
+        let diagnostics = check(&calling("land", mode));
+        assert!(
+            has(&diagnostics, ("call_mode", "draft.json:steps.land.op.mode")),
+            "{mode}: {diagnostics:#?}"
+        );
+        assert!(
+            diagnostics.iter().all(|d| d.code != "call_edges"),
+            "{mode}: {diagnostics:#?}"
+        );
+    }
+}
+
+#[test]
+fn wait_call_without_failed_or_cancelled_edge_is_refused() {
+    for missing in ["failed", "cancelled", "conflicted"] {
+        let mut ws = calling("land", "wait");
+        ws.draft["steps"]["land"]["edges"]
+            .as_object_mut()
+            .unwrap()
+            .remove(missing);
+        let diagnostics = check(&ws);
+        assert_eq!(diagnostics.len(), 1, "{missing}: {diagnostics:#?}");
+        let d = &diagnostics[0];
+        assert_eq!(
+            (d.code.as_str(), d.path.as_str()),
+            ("call_edges", "draft.json:steps.land.edges"),
+            "{missing}"
+        );
+        assert!(
+            d.message.contains(&format!("no edge for {missing}.")),
+            "{}",
+            d.message
+        );
+    }
+}
+
 #[test]
 fn an_async_command_brings_its_reconciliation_command_and_completion_event() {
     let catalog: Registry = serde_json::from_str(include_str!(
@@ -209,6 +356,7 @@ fn judgment_workspace(catalog: Registry) -> Workspace {
             events: BTreeSet::new(),
             capabilities: strings(&["judgment.request.v2", "operation.get"]),
             facts_version: String::new(),
+            callables: Default::default(),
         },
         catalog,
         facts: BTreeMap::new(),

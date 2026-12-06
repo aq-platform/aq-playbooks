@@ -5,10 +5,16 @@
 //! The commands and cases the documents show are run by the CLI's
 //! `authoring_examples` test, with the real binary.
 use aq_playbooks_compiler::Diagnostic;
-use aq_playbooks_compiler::docs::{GUIDE, LANGUAGE, catalog, catalog_registry, example_files};
+use aq_playbooks_compiler::docs::{
+    GUIDE, LANGUAGE, catalog, catalog_registry, example_files, record_catalog,
+};
 use aq_playbooks_compiler::draft::{self, MAX_DRAFT_JSON_BYTES, MAX_DRAFT_STEPS, Workspace};
-use aq_playbooks_model::{Expr, MAX_DRAFT_EXPANSION, MAX_DRAFT_EXPANSION_TOTAL, MAX_DRAFT_SCOPE};
+use aq_playbooks_model::{
+    CallableDependency, DependencySelection, EntryPoint, Expr, MAX_DRAFT_EXPANSION,
+    MAX_DRAFT_EXPANSION_TOTAL, MAX_DRAFT_SCOPE, Schema, hash_bytes,
+};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 #[path = "docs/bounds.rs"]
 mod bounds;
@@ -194,6 +200,11 @@ fn the_docs_module_returns_the_documents_and_the_examples() {
             catalog(&record.commands, &record.events).unwrap(),
             "{example}/CATALOG.md is not docs::catalog of its record"
         );
+        // A record that offers no playbook renders exactly that catalog.
+        assert_eq!(
+            record_catalog(&record).unwrap(),
+            example_file(example, "CATALOG.md")
+        );
     }
 }
 
@@ -213,9 +224,13 @@ fn every_json_block_in_language_md_parses_as_an_expr_or_step() {
                 let step: Value = serde_json::from_str(&block.body).unwrap();
                 kinds.insert(step["op"]["kind"].as_str().unwrap().to_string());
                 // It fills into one of the examples: it parses, and its names
-                // are ones a source may use.
+                // are ones a source may use. A call fills where the record
+                // offers the playbook it calls, with the outcomes it handles.
                 let fills = EXAMPLES.iter().any(|example| {
                     let mut ws = workspace(example);
+                    if step["op"]["kind"] == "call" {
+                        ws.record.callables = offered_for(&step);
+                    }
                     ws.draft["steps"]["doc_step"] = step.clone();
                     draft::fill(&ws).is_ok()
                 });
@@ -245,10 +260,81 @@ fn every_json_block_in_language_md_parses_as_an_expr_or_step() {
     for op in every_op {
         assert!(ops.contains(op), "LANGUAGE.md shows no `{op}` expression");
     }
-    for kind in ["invoke", "decide", "wait", "for_each", "join", "return"] {
+    for kind in [
+        "invoke", "decide", "wait", "for_each", "call", "join", "return",
+    ] {
         assert!(kinds.contains(kind), "LANGUAGE.md shows no `{kind}` step");
     }
 }
+/// A playbook offered as a call step's `dependency`, whose entry has an
+/// outcome for each edge except `failed` and `cancelled`.
+fn offered_for(step: &Value) -> BTreeMap<String, CallableDependency> {
+    let outcomes = step["edges"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|edge| !["failed", "cancelled"].contains(&edge.as_str()))
+        .map(|edge| (edge.clone(), Schema::Null))
+        .collect();
+    let name = step["op"]["dependency"].as_str().unwrap().to_string();
+    let entry = step["op"]["entry"].as_str().unwrap().to_string();
+    BTreeMap::from([(name.clone(), callable(&name, &entry, outcomes))])
+}
+fn callable(name: &str, entry: &str, outcomes: BTreeMap<String, Schema>) -> CallableDependency {
+    CallableDependency {
+        binding: format!("aq.{name}"),
+        selection: DependencySelection::Exact,
+        artifact: hash_bytes(name.as_bytes()),
+        interfaces: BTreeMap::from([(
+            entry.to_string(),
+            EntryPoint {
+                input: Schema::object(BTreeMap::from([("task".into(), Schema::string(64))])),
+                outcomes,
+                start: "start".into(),
+            },
+        )]),
+        capabilities: Default::default(),
+        scope: "project".into(),
+        dependencies: Default::default(),
+    }
+}
+
+/// A record that offers a playbook gets a CATALOG.md section on it: its
+/// name, its entries' input fields, every outcome and its output fields.
+#[test]
+fn a_callable_is_rendered_into_the_catalog() {
+    let mut record = workspace(EXAMPLES[1]).record;
+    let landed = Schema::object(BTreeMap::from([("sha".into(), Schema::string(64))]));
+    record.callables = BTreeMap::from([(
+        "land".to_string(),
+        callable(
+            "land",
+            "main",
+            BTreeMap::from([
+                ("landed".into(), landed),
+                ("conflicted".into(), Schema::Null),
+            ]),
+        ),
+    )]);
+    let rendered = record_catalog(&record).unwrap();
+    let base = catalog(&record.commands, &record.events).unwrap();
+    let section = rendered
+        .strip_prefix(&base)
+        .expect("the callables follow the commands and events");
+    for expected in [
+        "\n## Playbooks\n",
+        "\n### `land`\n",
+        "`aq.land`",
+        "\n#### Entry `main`\n",
+        "| `task` | string ≤ 64 B |",
+        "| `landed` | `sha` | string ≤ 64 B |",
+        "| `conflicted` | | null |",
+        "`failed` and `cancelled`",
+    ] {
+        assert!(section.contains(expected), "{expected:?} in {section}");
+    }
+}
+
 fn collect_ops(value: &Value, ops: &mut std::collections::BTreeSet<String>) {
     match value {
         Value::Object(map) => collect_object_ops(map, ops),
@@ -428,7 +514,8 @@ fn every_strict_rule_and_bound_is_taught() {
         "Bind a table, or its result, to a `let` name once",
         "part of what the playbook means",
         "covers the whole run from its start",
-        "ask the owner to split the document",
+        "hand a part of it to a playbook this source may call",
+        "an edge for `failed` and one for `cancelled`",
         "When both apply, ask first",
         "Never stand one thing in for another",
         "something no command returns",
