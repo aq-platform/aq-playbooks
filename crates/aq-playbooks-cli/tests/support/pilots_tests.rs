@@ -253,6 +253,7 @@ fn check_sealed(
             events,
             capabilities: c.playbook.required_capabilities.clone(),
             facts_version: String::new(),
+            callables: Default::default(),
         },
         catalog,
         facts: BTreeMap::new(),

@@ -219,6 +219,7 @@ fn workspace(name: &str) -> Dir {
             "operation.get",
         ]),
         facts_version: "settings-1".into(),
+        callables: Default::default(),
     };
     let (catalog, _) = retain_registry(&catalog_v2_2(), &record.commands, &record.events).unwrap();
     write(d, "record.json", &serde_json::to_value(&record).unwrap());

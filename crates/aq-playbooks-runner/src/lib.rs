@@ -62,7 +62,7 @@ pub use retention::{GcReport, RetentionPolicy, RetentionState};
 pub use schedules::{BindingSchedules, DeactivatedBinding};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-pub use simulation::{FakeHost, Simulation, SimulationReport};
+pub use simulation::{CallStub, FakeHost, Simulation, SimulationReport};
 use std::collections::{BTreeMap, BTreeSet};
 pub use storage::{MemoryStorage, Storage, StorageError, VersionedState};
 pub use transition::{RecordStorage, TransitionOutcome, TransitionRequest};
@@ -317,7 +317,14 @@ impl<S: Storage> Engine<S> {
             {
                 return Err(Error::Conflict("artifact replacement".into()));
             }
-            s.artifacts.insert(artifact.digest.clone(), artifact);
+            let digest = artifact.digest.clone();
+            if s.artifacts.insert(digest.clone(), artifact).is_none() {
+                // The newest of its source: an older one may leave the
+                // rollback window.
+                retention::record_install(s, &digest);
+                let at = retention::disposal_time(s, None);
+                retention::dispose_unreferenced(s, None, at);
+            }
             Ok(())
         })
     }
@@ -511,6 +518,8 @@ impl<S: Storage> Engine<S> {
         policy.validate_bounds()?;
         self.transaction_at(None, |s| {
             s.retention.policy = policy;
+            let at = retention::disposal_time(s, None);
+            retention::dispose_unreferenced(s, None, at);
             Ok(())
         })
     }

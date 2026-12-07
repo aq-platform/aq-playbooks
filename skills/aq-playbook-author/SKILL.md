@@ -22,8 +22,8 @@ End with exactly one of `aq-playbooks save`, `aq-playbooks ask` or
 | File | Who writes it | What it is |
 | --- | --- | --- |
 | `source.md` | the owner | The document. Lines are numbered from 1. |
-| `record.json` | the host | What the playbook is for, and the commands, events and capabilities it may use. |
-| `CATALOG.md` | the host | What each of those commands and events does: every input field, every outcome and what to do next, and whether the host sends each event on its own. Read it first. |
+| `record.json` | the host | What the playbook is for, the commands, events and capabilities it may use, and the playbooks it may call (`callables`). |
+| `CATALOG.md` | the host | What each of those commands and events does: every input field, every outcome and what to do next, and whether the host sends each event on its own; and each playbook it may call, with its entries, input and outcomes. Read it first. |
 | `facts.json` | the host | Fixed facts, such as the people or choices the installation offers. Read them with `aq-playbooks facts`. |
 | `catalog.json` | the host | The contracts as JSON. It is large: use `aq-playbooks commands describe` instead. |
 | `draft.json` | you | The playbook. |
@@ -175,8 +175,9 @@ Ask when:
   a task, how urgent it is, its status, or when it last changed. Check every
   outcome in `CATALOG.md` (its notes list what is not there).
 - A sentence has two readings that would make the playbook act differently.
-- The document needs more than a draft may hold (see "Limits"). A draft
-  cannot call another playbook, so ask the owner to split the document.
+- The document needs more than a draft may hold (see "Limits"), and no
+  playbook this source may call (`CATALOG.md`, "Playbooks") does a part of
+  it. Ask the owner for a playbook that does that part.
 
 Give up when:
 - The document starts on something the host never sends as an event. Before
@@ -334,6 +335,19 @@ except `decide` and `return` needs `on_error`. Wrong: no edge for
 {"code": "unhandled_outcome", "path": "draft.json:steps.read", "message": "outcome refused has no edge…"}
 ```
 
+### Call a playbook and wait for it
+
+A `call` step may call only a playbook `record.json` offers under
+`callables`; `CATALOG.md` lists them under "Playbooks". Its `mode` is always
+`"wait"`: the step waits for the called run to end, binds its output, and
+goes on by its outcome. Give it an edge for every outcome of the entry it
+calls, an edge for `failed` and one for `cancelled` (the called run ended
+without an outcome; nothing is bound then), and `on_error`. Any other mode
+is refused with `call_mode`, a missing edge with `call_edges`, and a
+playbook the record does not offer with `call`. `LANGUAGE.md` shows a
+whole step. The called playbook runs under this playbook's authority, so
+the capabilities it needs count as this playbook's (`capability`).
+
 ### Read a value only after the edge that returns it
 
 Outcomes of a command return different fields. Here `observed` returns
@@ -472,8 +486,9 @@ document is refused:
 
 ## The case format
 
-A case is one situation in plain words and in data: how the run starts, what
-each command the run calls returns, and what must happen. The owner sees
+A case describes one situation in plain words and data. It gives the start,
+the results of any command invocations and playbook calls, and the expected
+behavior. The owner sees
 each case's `situation` and the outcome it ends with, so write `situation`
 in the owner's words, without step or command names.
 
@@ -542,9 +557,23 @@ The fields:
 
   At most 64 returns per command. A return the run never uses fails the
   case.
+- `calls` (optional) gives each callable's stubbed `outcome` and `output`.
+  Use the callable name from `record.json`, which the call step uses as its
+  `dependency`.
+
+  ```json calls
+  {"calls": {"land": {"outcome": "landed", "output": {"sha": "revision-1"}}}}
+  ```
+
+  The simulator uses the same stub each time it reaches that callable,
+  binds its output, and takes the matching edge without starting a child.
+  Give an output that fits the callee entry's outcome. Use `failed` or
+  `cancelled` with `"output": null` to exercise those edges. A reached call
+  without a stub fails the case and names the callable.
 - `expect.outcome`: the entry outcome the run must end with.
-- `expect.calls`: every call the run makes, in order, each with its whole
-  `input`, compared exactly. `[]` when the run calls nothing.
+- `expect.calls`: every call the run makes, in order, to a command.
+  Give each invocation's whole `input`, compared exactly. Use `[]` for a
+  run with no command invocations.
 
 What `try` reports when a case and the run differ:
 
@@ -588,8 +617,9 @@ What a case cannot show:
 ## Limits
 
 A draft is refused, before it is checked, when it is larger than these.
-Shorten it as the message says. If the document really needs more, ask the
-owner to split the document: a draft cannot call another playbook.
+Shorten it as the message says. If the document really needs more, hand a
+part of it to a playbook this source may call (see "Call a playbook and wait
+for it"); if none does that part, ask the owner for a playbook that does.
 
 | Bound | At most | Code |
 | --- | --- | --- |
@@ -604,7 +634,7 @@ owner to split the document: a draft cannot call another playbook.
 | `out/outcome.json` (the draft and every case) | 4,194,304 bytes | refused by `save` |
 
 ```json diagnostic limit=steps
-{"code": "draft_limit", "path": "draft.json:steps", "message": "steps: the draft has 257 steps; a draft may have at most 256. Shorten it: one step per decision, with `lookup` and `let` for tables instead of chains of steps. A draft cannot call other playbooks, so if the document needs more than that, ask the owner to split the document."}
+{"code": "draft_limit", "path": "draft.json:steps", "message": "steps: the draft has 257 steps; a draft may have at most 256. Shorten it: one step per decision, with `lookup` and `let` for tables instead of chains of steps. If the document needs more than that, hand a part of it to a playbook this source may call (`CATALOG.md` lists them) with a `call` step; if none does that part, ask the owner for a playbook that does."}
 ```
 
 Build a value once. Bind a table, or its result, to a `let` name once and

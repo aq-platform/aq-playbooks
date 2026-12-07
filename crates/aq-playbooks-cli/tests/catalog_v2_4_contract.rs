@@ -316,6 +316,7 @@ fn a_review_can_read_the_rejection_note_and_activate_only_after_approval() {
                 ADDED_COMMAND,
             ]),
             facts_version: "test-1".into(),
+            callables: Default::default(),
         },
         catalog: catalog::catalog_v2_4(),
         facts: BTreeMap::new(),

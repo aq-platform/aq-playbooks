@@ -21,7 +21,7 @@ use std::{
 /// Each example, the catalog it pins, the change `compare` reports against its
 /// `previous.artifact.json` (`None`: it has none, and `compare` says so), and
 /// the most steps its draft has.
-const EXAMPLES: [(&str, Catalog, Option<&str>, usize); 3] = [
+const EXAMPLES: [(&str, Catalog, Option<&str>, usize); 5] = [
     (
         "escalate-on-judgment",
         Catalog::V2_2,
@@ -30,6 +30,8 @@ const EXAMPLES: [(&str, Catalog, Option<&str>, usize); 3] = [
     ),
     ("notify-when-ready", Catalog::V2_2, Some("executable"), 10),
     ("route-to-environment", Catalog::V2_5, None, 17),
+    ("land-pull-request", Catalog::V2_5, None, 11),
+    ("deliver-with-callee", Catalog::V2_5, None, 36),
 ];
 /// The host catalog an example's `catalog.json` is kept from.
 #[derive(Clone, Copy)]
@@ -85,7 +87,8 @@ fn ok(dir: &Path, args: &[&str]) -> Value {
 fn written(name: &str) -> Dir {
     let dir = temp(name);
     let printed = ok(&dir.0, &["examples", "--output", "."]);
-    let names: Vec<&str> = EXAMPLES.iter().map(|(name, _, _, _)| *name).collect();
+    let mut names: Vec<&str> = EXAMPLES.iter().map(|(name, _, _, _)| *name).collect();
+    names.sort();
     assert_eq!(printed["examples"], serde_json::json!(names));
     dir
 }
@@ -96,6 +99,12 @@ fn json_file(path: &Path) -> Value {
 
 #[test]
 fn every_worked_example_checks_saves_and_its_cases_pass() {
+    for (name, _, _, _) in EXAMPLES {
+        assert!(
+            Path::new(ON_DISK).join(name).is_dir(),
+            "missing example workspace: {name}"
+        );
+    }
     let dir = written("tools");
     for (name, catalog_pin, change, max_steps) in EXAMPLES {
         let root = dir.0.join(name);
@@ -150,6 +159,90 @@ fn every_worked_example_checks_saves_and_its_cases_pass() {
         assert_eq!(outcome["kind"], "saved", "{name}");
         assert_eq!(outcome["artifact"], artifact.digest.as_str(), "{name}");
         assert_eq!(outcome["cases"].as_array().unwrap().len(), case_count);
+    }
+}
+
+/// Extracting the two landing sequences preserves their boundary: the caller
+/// keeps admission and policy, and offers the callee's actual interface and
+/// capabilities under a catalog binding, without pinning its next version.
+#[test]
+fn delivery_calls_the_landing_example_with_a_smaller_draft() {
+    use aq_playbooks_compiler::draft::{Workspace, seal};
+    use aq_playbooks_model::DependencySelection;
+
+    let root = Path::new(ON_DISK);
+    let callee = Workspace::read(&root.join("land-pull-request")).unwrap();
+    let caller = Workspace::read(&root.join("deliver-with-callee")).unwrap();
+    let landed = seal(&callee).unwrap();
+    let delivery = seal(&caller).unwrap();
+    let original: Value = serde_json::from_str(include_str!(
+        "../../../contracts/aq-host-2.5.0/examples/deliver-with-environments/draft.json"
+    ))
+    .unwrap();
+    let original_steps = original["steps"].as_object().unwrap().len();
+    let caller_steps = caller.draft["steps"].as_object().unwrap().len();
+    assert_eq!(original_steps, 46);
+    assert!(caller_steps + 10 <= original_steps);
+
+    assert_eq!(landed.content.playbook.id, "aq.land_pull_request");
+    assert!(landed.content.dependencies.is_empty());
+    assert_eq!(delivery.content.dependencies.len(), 1);
+    let land = &delivery.content.dependencies["land"];
+    assert_eq!(land.binding, landed.content.playbook.id);
+    assert_eq!(land.artifact, landed.digest);
+    assert_eq!(land.interfaces, landed.content.playbook.entries);
+    assert_eq!(
+        land.capabilities,
+        landed.content.playbook.required_capabilities
+    );
+    assert!(land.capabilities.is_subset(&caller.record.capabilities));
+    assert_eq!(
+        land.selection,
+        DependencySelection::Catalog {
+            allowed_artifacts: BTreeSet::new()
+        }
+    );
+
+    for (step, merged_target) in [("land", "admit"), ("u_land", "complete")] {
+        let call = &caller.draft["steps"][step];
+        assert_eq!(call["op"]["kind"], "call");
+        assert_eq!(call["op"]["dependency"], "land");
+        assert_eq!(call["op"]["mode"], "wait");
+        assert_eq!(call["edges"]["merged"], merged_target);
+        assert_eq!(call["edges"]["failed"], "failed");
+        assert_eq!(call["edges"]["cancelled"], "failed");
+    }
+    // Both call sites are exercised with every declared and abnormal outcome.
+    let required: BTreeSet<_> = land.interfaces["main"]
+        .outcomes
+        .keys()
+        .map(String::as_str)
+        .chain(["failed", "cancelled"])
+        .collect();
+    for prefix in ["built-", "unchanged-"] {
+        let mut covered = BTreeSet::new();
+        for entry in fs::read_dir(root.join("deliver-with-callee/cases")).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with(prefix)
+            {
+                let case = json_file(&path);
+                covered.insert(
+                    case["calls"]["land"]["outcome"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                );
+            }
+        }
+        assert_eq!(
+            covered.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+            required
+        );
     }
 }
 
@@ -218,7 +311,8 @@ fn the_routing_example_chooses_the_environment_by_the_rule() {
 #[test]
 fn each_stuck_document_writes_the_outcome_it_shows() {
     let mut shown = BTreeSet::new();
-    for (name, _, _, _) in EXAMPLES {
+    // The original three examples also illustrate documents needing clarification.
+    for (name, _, _, _) in &EXAMPLES[..3] {
         let stuck: Vec<&str> = example_files()
             .into_iter()
             .map(|(path, _)| path)

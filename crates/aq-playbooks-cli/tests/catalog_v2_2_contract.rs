@@ -149,6 +149,7 @@ fn v21_workspace(catalog: Registry) -> Workspace {
             events: BTreeSet::new(),
             capabilities: strings(&["candidate.prepare", "judgment.request.v2", "operation.get"]),
             facts_version: String::new(),
+            callables: Default::default(),
         },
         catalog,
         facts: BTreeMap::new(),
@@ -365,6 +366,7 @@ fn routing_workspace() -> Workspace {
                 "operation.get",
             ]),
             facts_version: "settings-1".into(),
+            callables: Default::default(),
         },
         catalog: catalog::catalog_v2_2(),
         facts: routing_facts(),
@@ -918,6 +920,7 @@ fn routing_case(name: &str, task: &Task, subject: &Value) -> Case {
                 }],
             ),
         ]),
+        calls: BTreeMap::new(),
         // Every call the run makes, each with its whole input: the read,
         // the question, and the one route the document gives.
         expect: expected_route_calls(task, subject),

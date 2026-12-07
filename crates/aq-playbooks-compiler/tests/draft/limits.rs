@@ -44,7 +44,9 @@ fn a_draft_is_bounded_in_steps_and_bytes_before_it_is_checked() {
     );
     assert!(
         d.message.contains("Shorten it")
-            && d.message.contains("ask the owner to split the document"),
+            && d.message
+                .contains("hand a part of it to a playbook this source may call")
+            && !d.message.contains("split the document"),
         "{}",
         d.message
     );

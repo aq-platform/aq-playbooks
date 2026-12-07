@@ -235,6 +235,10 @@ pub struct State {
     pub recovery_requests: BTreeMap<String, RecoveryRequest>,
     #[serde(skip)]
     pub protection_available: bool,
+    /// Supplied only by an offline case's in-memory storage.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub case_calls: Option<std::sync::Arc<BTreeMap<String, CallStub>>>,
     /// Cohorts this commit removes from the State, handed to storage as
     /// history in the same commit. Never stored with the State.
     #[serde(skip)]
@@ -243,6 +247,11 @@ pub struct State {
     /// order (`retention::rejoin`). Never stored.
     #[serde(skip)]
     pub replay_touched: retention::ReplayTouched,
+    /// Artifacts something this commit removed from the State referenced
+    /// (an accepted event that left): the commit judges them for disposal
+    /// ([`retention::dispose_unreferenced`]). Never stored.
+    #[serde(skip)]
+    pub released_artifacts: BTreeSet<String>,
     #[serde(default)]
     pub indexes: RuntimeIndexes,
     pub artifacts: BTreeMap<String, Artifact>,
@@ -303,6 +312,8 @@ impl State {
             protection_available: _,
             settled: _,
             replay_touched: _,
+            case_calls: _,
+            released_artifacts: _,
             indexes,
             artifacts: _,
             bindings,

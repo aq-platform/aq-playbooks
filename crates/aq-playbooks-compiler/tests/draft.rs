@@ -102,6 +102,7 @@ fn record() -> SourceRecord {
         events: strings(&["aq.work.route_needed"]),
         capabilities: strings(&["work.read", "work.route"]),
         facts_version: "facts-1".into(),
+        callables: Default::default(),
     }
 }
 const MARKDOWN: &str =

@@ -197,6 +197,7 @@ pub(super) fn draft(rng: &mut Rng) -> Workspace {
             events: BTreeSet::new(),
             capabilities: strings(&["work.read"]),
             facts_version: "facts-1".into(),
+            callables: Default::default(),
         },
         catalog: catalog(rng.within(1, 12)),
         facts: BTreeMap::new(),

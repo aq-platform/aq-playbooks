@@ -1,6 +1,9 @@
 use super::*;
 use aq_playbooks_compiler::draft::{SourceRecord, Workspace, seal};
-use aq_playbooks_model::{EvalContext, EvalLimits, EvalValue, Expr, Registry, eval};
+use aq_playbooks_model::{
+    CallableDependency, DependencySelection, EntryPoint, EvalContext, EvalLimits, EvalValue, Expr,
+    Registry, Schema, eval, hash_bytes,
+};
 use serde_json::json;
 
 const REGISTRY_2_2: &str = include_str!("../../../../contracts/aq-host-2.2.0/registry.json");
@@ -49,6 +52,7 @@ fn sealed(registrations: Registrations<'_>, draft: Value) -> Artifact {
             events: strings(registrations.events),
             capabilities: strings(registrations.capabilities),
             facts_version: "settings-1".into(),
+            callables: Default::default(),
         },
         catalog: serde_json::from_str::<Registry>(REGISTRY_2_2).unwrap(),
         facts: facts(),
@@ -167,6 +171,7 @@ fn case(returns: Vec<(&str, Vec<CaseReturn>)>, outcome: &str, calls: Vec<Expecte
             .into_iter()
             .map(|(c, r)| (c.to_string(), r))
             .collect(),
+        calls: BTreeMap::new(),
         expect: Expectation {
             outcome: outcome.into(),
             calls,
@@ -204,6 +209,118 @@ fn problem<'a>(report: &'a CaseReport, starts: &str) -> &'a str {
         .iter()
         .find(|p| p.starts_with(starts))
         .unwrap_or_else(|| panic!("no problem starting {starts:?}: {report:#?}"))
+}
+
+fn caller() -> Artifact {
+    let event = "aq.work.route_needed";
+    let returned = |outcome, output| {
+        json!({"op": {"kind": "return", "outcome": outcome, "output": output},
+               "edges": {}, "on_error": null})
+    };
+    let null = json!({"op": "literal", "value": null});
+    let ws = Workspace {
+        markdown: "# Merge\n\nMerge the change.\n".into(),
+        record: SourceRecord {
+            id: "caller".into(),
+            binding: "aq.caller".into(),
+            scope: "project".into(),
+            purpose: "Merge the change".into(),
+            commands: BTreeSet::new(),
+            events: strings(&[event]),
+            capabilities: BTreeSet::new(),
+            facts_version: "settings-1".into(),
+            callables: BTreeMap::from([(
+                "merge-change".into(),
+                CallableDependency {
+                    binding: "aq.merge".into(),
+                    selection: DependencySelection::Exact,
+                    artifact: hash_bytes(b"merge"),
+                    interfaces: BTreeMap::from([(
+                        "main".into(),
+                        EntryPoint {
+                            input: Schema::Null,
+                            outcomes: BTreeMap::from([("merged".into(), Schema::string(64))]),
+                            start: "merge".into(),
+                        },
+                    )]),
+                    capabilities: BTreeSet::new(),
+                    scope: "project".into(),
+                    dependencies: BTreeSet::new(),
+                },
+            )]),
+        },
+        catalog: serde_json::from_str(REGISTRY_2_2).unwrap(),
+        facts: BTreeMap::new(),
+        draft: json!({
+            "entries": {"main": {"input": {"type": "null"},
+                "outcomes": {"done": {"type": "string", "max_length": 64}, "blocked": {"type": "null"},
+                             "abandoned": {"type": "null"}, "broken": {"type": "null"}},
+                "start": "merge"}},
+            "steps": {
+                "merge": {
+                    "op": {"kind": "call", "dependency": "merge-change", "entry": "main",
+                           "mode": "wait", "bind": "result", "input": (null.clone())},
+                    "edges": {"merged": "done", "failed": "blocked", "cancelled": "abandoned"},
+                    "on_error": "broken"
+                },
+                "done": returned("done", json!({"op": "ref", "root": "result", "path": []})),
+                "blocked": returned("blocked", null.clone()),
+                "abandoned": returned("abandoned", null.clone()),
+                "broken": returned("broken", null),
+            },
+            "triggers": [{"id": "needed", "event": event, "entry": "main",
+                          "input": {"op": "literal", "value": null}}],
+            "source_map": {},
+        }),
+    };
+    seal(&ws).unwrap_or_else(|d| panic!("{d:#?}"))
+}
+
+fn callee_case(stub: Option<(&str, Value)>, expected: &str) -> Case {
+    let mut case = json!({
+        "name": "merge a change",
+        "situation": "The caller asks another playbook to merge a change",
+        "start": {"kind": "entry", "entry": "main", "input": null},
+        "expect": {"outcome": expected, "calls": []}
+    });
+    if let Some((outcome, output)) = stub {
+        case["calls"] = json!({"merge-change": {"outcome": outcome, "output": output}});
+    }
+    serde_json::from_value(case).unwrap()
+}
+
+#[test]
+fn case_follows_the_stubbed_callee_outcome() {
+    let mut case = callee_case(Some(("merged", json!("revision-1"))), "done");
+    case.start = CaseStart::Event {
+        event: "aq.work.route_needed".into(),
+        payload: json!({"subject": subject()}),
+        correlation: BTreeMap::new(),
+    };
+    let report = run_case(&caller(), &case).unwrap();
+    assert!(report.passed, "{report:#?}");
+    assert_eq!(report.outcome.as_deref(), Some("done"));
+}
+
+#[test]
+fn case_follows_a_stubbed_failure() {
+    for (outcome, expected) in [("failed", "blocked"), ("cancelled", "abandoned")] {
+        let case = callee_case(Some((outcome, Value::Null)), expected);
+        let report = run_case(&caller(), &case).unwrap();
+        assert!(report.passed, "{report:#?}");
+        assert_eq!(report.outcome.as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn case_reaching_an_unstubbed_call_fails_with_a_named_error() {
+    let case = callee_case(None, "blocked");
+    let report = run_case(&caller(), &case).unwrap();
+    assert!(!report.passed, "{report:#?}");
+    assert!(
+        report.problems.iter().any(|p| p.contains("merge-change")),
+        "{report:#?}"
+    );
 }
 
 #[test]
@@ -490,6 +607,7 @@ fn a_case_starts_from_any_trigger_event_with_its_correlation() {
                 .collect(),
         },
         returns: BTreeMap::from([("work.read".into(), vec![observed("feature")])]),
+        calls: BTreeMap::new(),
         expect: Expectation {
             outcome: "seen".into(),
             calls: vec![call("work.read", json!({"subject": subject()}))],

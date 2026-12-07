@@ -115,6 +115,7 @@ pub struct MemoryStorage {
     inner: Arc<Mutex<MemoryNamespaces>>,
     /// Also keep every settled cohort in full (for tests).
     retain_settled: bool,
+    case_calls: Option<Arc<BTreeMap<String, crate::CallStub>>>,
 }
 type MemoryNamespaces = BTreeMap<String, MemoryNamespace>;
 #[derive(Default)]
@@ -129,6 +130,14 @@ struct MemoryNamespace {
     settled: Vec<SettledCohort>,
 }
 impl MemoryStorage {
+    /// Fresh storage for an offline case that runs the caller alone.
+    pub fn with_case_calls(calls: BTreeMap<String, crate::CallStub>) -> Self {
+        Self {
+            case_calls: Some(Arc::new(calls)),
+            ..Self::default()
+        }
+    }
+
     /// Like `default()`, and also keeps each settled cohort in full, so tests
     /// can read what a commit removed from the State.
     pub fn retaining_settled() -> Self {
@@ -272,13 +281,15 @@ impl Storage for MemoryStorage {
             .unwrap_or_default())
     }
     fn load(&self, namespace: &str) -> Result<VersionedState, StorageError> {
-        Ok(self
+        let mut loaded = self
             .inner
             .lock()
             .map_err(|e| StorageError::Backend(e.to_string()))?
             .get(namespace)
             .map(|x| x.versioned.clone())
-            .unwrap_or_default())
+            .unwrap_or_default();
+        loaded.state.case_calls = self.case_calls.clone();
+        Ok(loaded)
     }
     fn acquire(&self, namespace: &str, owner: &str) -> Result<(), StorageError> {
         let mut guard = self
@@ -350,6 +361,7 @@ impl Storage for MemoryStorage {
         entry.catalog_projected_revision = revision;
         history::insert(&mut entry.history, items, &state.retention.policy);
         let mut stored = state.clone();
+        stored.case_calls = None;
         let settled = std::mem::take(&mut stored.settled);
         if self.retain_settled {
             entry.settled.extend(settled);
