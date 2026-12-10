@@ -13,7 +13,7 @@ every example here does; the tool fills in its identity.
 
 | Field | Required | What it is |
 | --- | --- | --- |
-| `purpose` | no | One sentence. Defaults to `record.json`'s. |
+| `purpose` | no | One sentence. Defaults to `record.json`'s. A child playbook's draft gives its own (code `child`). |
 | `entries` | yes | Named ways to start a run, each `{input, outcomes, start}`: the input's schema, the outcomes a run can end with (each with its output schema, 1 to 64), and the first step. |
 | `steps` | yes | Named steps, each `{op, edges, on_error}`. |
 | `triggers` | yes | Events that start a run: `{id, event, entry, input}`, where `input` builds the entry's input from `event` (`[]` for none). |
@@ -156,11 +156,51 @@ tool selects it by its binding, so a new version of it needs no new draft.
  "edges": {"landed": "done", "conflicted": "failed", "failed": "failed", "cancelled": "failed"}, "on_error": "failed"}
 ```
 
+## Child playbooks
+
+One document can become a parent playbook and the child playbooks it calls,
+all in one workspace. The parent is `draft.json` and `cases/` at the root;
+each child is a directory of its own:
+
+```
+draft.json              the parent
+cases/*.json            the parent's cases (5 to 40)
+children/<name>/draft.json
+children/<name>/cases/*.json   that child's cases (5 to 40)
+```
+
+`<name>` (letters, digits, `_` and `-`) is the name the parent's `call`
+steps give as `dependency`. `record.json` does not list children: the
+directories do. A child is a draft like any other, with these differences:
+
+- It is filled from the parent's `source.md`, `catalog.json` and
+  `facts.json`, and may use only the commands, events, capabilities and
+  playbooks `record.json` gives the parent. It runs under the parent's
+  authority.
+- Its playbook id is the parent's binding, a dot and `<name>`.
+- It gives its own `purpose`, and has no triggers (`[]`): it starts only
+  when the parent calls it (code `child`). Its `source_map` maps to lines of
+  the one `source.md`.
+- Its name is not one `record.json` already offers under `callables`.
+
+`check`, `seal`, `try`, `compare` and `save` seal every child first, then
+the parent, with each child just sealed offered to it as a callable: the
+parent calls a child as it calls any playbook (see `call`), in mode
+`"wait"`. How the parent calls a child is checked against the child's
+entries: an entry the child lacks, or an edge for an outcome its entry
+never ends with, is refused with `call_interface`; any other fault at a
+step that calls a child (an input the entry does not accept, a missing
+edge) names the child in its message. A fault in a child's draft has a
+path under `children/<name>/`. A child's cases run against the child; the
+parent's cases stub each child with `calls`, below. `save` writes the
+parent, then each child with its draft, cases and artifact, under
+`children` in `out/outcome.json`.
+
 ## Cases
 
 Use the optional `calls` field to supply results for wait-mode playbook calls.
-Each key is the callable name in `record.json` under `callables`, the same
-name the step uses as `dependency`.
+Each key is the callable name in `record.json` under `callables`, or a
+child playbook's name, the same name the step uses as `dependency`.
 
 ```json calls
 {"calls": {"land": {"outcome": "landed", "output": {"sha": "revision-1"}}}}
@@ -448,7 +488,8 @@ sentence of the document.
 
 ### workspace_file
 A workspace file is missing, too large, not a regular file, a link, or not
-UTF-8. Write `draft.json` as a plain file in the workspace root.
+UTF-8. Write `draft.json` as a plain file in the workspace root, and each
+child's as `children/<name>/draft.json`, in a directory of its own.
 
 ### draft_format
 `draft.json` is not a draft: bad JSON, an unknown or missing field, or a
@@ -488,6 +529,20 @@ A `call` step names a playbook `record.json` does not offer. The message
 lists the ones it offers, or, when it offers none, the commands it may use
 instead. Call one of them, or give up with `unable` if none can do what the
 sentence asks.
+
+### child
+A child playbook (`children/<name>/`) is not one: its name has characters
+other than letters, digits, `_` and `-`, its draft has no `purpose` of its
+own, it has triggers, or `record.json` already offers a playbook by its
+name. Give it a purpose, start it only from the parent's `call` steps, and
+name it apart.
+
+### call_interface
+A parent's `call` step does not fit the child it calls: it calls an entry
+the child does not have, or has an edge for an outcome the called entry
+never ends with. The message names the step and the child. Call one of the
+child's entries and give edges only for its outcomes, `failed` and
+`cancelled`; or change the child.
 
 ### call_mode
 A `call` step's `mode` is not `"wait"`. A draft may only call a playbook and

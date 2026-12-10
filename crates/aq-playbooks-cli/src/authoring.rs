@@ -9,6 +9,12 @@
 //! symbolic links (at any depth) and files with other hard links are
 //! refused, and a file is checked again after it is opened.
 //!
+//! Children. A workspace may hold child playbooks the parent calls, each in
+//! `children/<name>/` with its own `draft.json` and `cases/*.json`. The
+//! tools seal every child first, then the parent with them as its callables
+//! (see `aq_playbooks_compiler::draft::seal_family`); a workspace without
+//! `children/` works as a single draft.
+//!
 //! Outcome. `save`, `ask` and `unable` each write only `out/outcome.json`
 //! (at most `MAX_OUTCOME_BYTES`, 4 MiB), whole, and nothing else. A run
 //! ends once: each of them refuses when `out/outcome.json` already exists. The outcome is data the host checks again,
@@ -16,8 +22,8 @@
 use anyhow::{Context, Result, anyhow, bail};
 use aq_playbooks_compiler::Diagnostic;
 use aq_playbooks_compiler::draft::{
-    self, CATALOG_FILE, DRAFT_FILE, EXTENSIONS_FILE, FACTS_FILE, RECORD_FILE, SOURCE_FILE,
-    SourceRecord, Workspace,
+    self, CATALOG_FILE, CHILDREN_DIR, ChildDraft, DRAFT_FILE, EXTENSIONS_FILE, FACTS_FILE,
+    RECORD_FILE, SOURCE_FILE, SealedFamily, SourceRecord, Workspace,
 };
 use aq_playbooks_model::{Artifact, CatalogExtension, Registry, canonical_bytes};
 use aq_playbooks_simulation::{
@@ -33,7 +39,7 @@ use std::path::{Component, Path, PathBuf};
 
 const CASES_DIR: &str = "cases";
 /// What `seal --output` never writes over: the host's files and the outcome.
-const HOST_INPUTS: [&str; 10] = [
+const HOST_INPUTS: [&str; 11] = [
     SOURCE_FILE,
     RECORD_FILE,
     CATALOG_FILE,
@@ -43,6 +49,7 @@ const HOST_INPUTS: [&str; 10] = [
     PREVIOUS_FILE,
     "previous",
     CASES_DIR,
+    CHILDREN_DIR,
     "out",
 ];
 const PREVIOUS_FILE: &str = "previous.artifact.json";
@@ -57,26 +64,31 @@ const FINISHED: &str = "The run is finished: end your work now. The host checks 
 
 #[derive(Subcommand)]
 pub enum Authoring {
-    /// Check draft.json against the workspace. Lists the faults that keep the
-    /// draft from being filled in first; once it fills, every validation
-    /// fault. Exits 1 when there is any.
+    /// Check draft.json, and each children/<name>/draft.json, against the
+    /// workspace. Lists the faults that keep a draft from being filled in
+    /// first; once they fill, every validation fault. Exits 1 when there is
+    /// any.
     Check,
-    /// Seal the draft into an artifact and print its digest; with --output,
-    /// also write it (a path inside the workspace).
+    /// Seal the draft into an artifact and print its digest, and each
+    /// child's; with --output, also write the parent's artifact (a path
+    /// inside the workspace).
     Seal {
         #[arg(long)]
         output: Option<String>,
     },
     /// Run one case file (such as cases/bugfix.json) against the draft with
-    /// a fake host, and print what happened. Exits 1 when the case fails.
+    /// a fake host, and print what happened; a child's case
+    /// (children/<name>/cases/<case>.json) runs against that child. Exits 1
+    /// when the case fails.
     Try { case: String },
     /// Compare the draft with previous.artifact.json, the playbook active
     /// now, in the owner's terms; {"previous": null} when there is none.
     Compare,
     /// Print the fixed facts the host placed in facts.json, with their digest.
     Facts,
-    /// Check, seal, run every cases/*.json (5 to 40) and, when all pass,
-    /// write out/outcome.json. A refused save writes nothing.
+    /// Check, seal, run every cases/*.json (5 to 40) and every child's
+    /// children/<name>/cases/*.json (5 to 40 each) and, when all pass, write
+    /// out/outcome.json. A refused save writes nothing.
     Save,
     /// Ask the owner a question about the document and end. Name each
     /// sentence it is about by its source.md line (`--line N`) or, when it
@@ -148,12 +160,9 @@ fn execute(command: Authoring) -> Result<(bool, Value)> {
 
 fn check(root: &Path) -> (bool, Value) {
     match read_workspace(root) {
-        Ok(ws) => {
-            let (stage, diagnostics) = match draft::fill(&ws) {
-                Err(faults) => ("filling", faults),
-                Ok(_) => ("validation", draft::check(&ws)),
-            };
-            checked(stage, diagnostics)
+        Ok((ws, children)) => {
+            let (stage, diagnostics) = draft::check_family(&ws, &children);
+            checked(stage.as_str(), diagnostics)
         }
         Err(refusal) => refusal,
     }
@@ -177,7 +186,7 @@ fn not_ended(root: &Path) -> Result<()> {
 
 /// Writes the outcome and says so.
 fn finish(root: &Path, outcome: Outcome) -> Result<(bool, Value)> {
-    write_inside(root, OUTCOME_FILE, &outcome.to_bytes()?)?;
+    write_inside(root, OUTCOME_FILE, &outcome.to_bytes(MAX_OUTCOME_BYTES)?)?;
     Ok((
         true,
         json!({"written": OUTCOME_FILE, "outcome": outcome, "next": FINISHED}),
@@ -187,7 +196,7 @@ fn finish(root: &Path, outcome: Outcome) -> Result<(bool, Value)> {
 fn checked(stage: &str, diagnostics: Vec<Diagnostic>) -> (bool, Value) {
     let ok = diagnostics.is_empty();
     let next = if ok {
-        "The draft checks. Try it against each case with `aq-playbooks try cases/<name>.json`, then `aq-playbooks save`."
+        "The draft checks. Try it against each case with `aq-playbooks try cases/<name>.json` (a child's with `aq-playbooks try children/<child>/cases/<name>.json`), then `aq-playbooks save`."
     } else {
         "Fix each fault where its `path` points (file:JSON path; `line` and `column` are positions in that file) and run `aq-playbooks check` again."
     };
@@ -196,19 +205,25 @@ fn checked(stage: &str, diagnostics: Vec<Diagnostic>) -> (bool, Value) {
         json!({"ok": ok, "stage": stage, "order": ORDER, "diagnostics": diagnostics, "next": next}),
     )
 }
-fn read_workspace(root: &Path) -> std::result::Result<Workspace, (bool, Value)> {
-    Workspace::read(root).map_err(|faults| checked("reading", faults))
-}
-/// The workspace and its sealed draft, or the check output that refuses it.
-fn sealed(root: &Path) -> std::result::Result<(Workspace, Artifact), (bool, Value)> {
-    let ws = read_workspace(root)?;
-    match draft::fill(&ws) {
-        Err(faults) => Err(checked("filling", faults)),
-        Ok(_) => match draft::seal(&ws) {
-            Ok(artifact) => Ok((ws, artifact)),
-            Err(faults) => Err(checked("validation", faults)),
-        },
+/// The workspace and its children's drafts (`children/<name>/draft.json`),
+/// or the check output that refuses them, with every fault of both.
+fn read_workspace(root: &Path) -> std::result::Result<(Workspace, Vec<ChildDraft>), (bool, Value)> {
+    let ws = Workspace::read(root);
+    let children = draft::read_children(root);
+    match (ws, children) {
+        (Ok(ws), Ok(children)) => Ok((ws, children)),
+        (ws, children) => {
+            let mut faults = ws.err().unwrap_or_default();
+            faults.extend(children.err().unwrap_or_default());
+            Err(checked("reading", faults))
+        }
     }
+}
+/// The workspace's sealed family: every child sealed first, then the parent
+/// with them as its callables; or the check output that refuses it.
+fn sealed(root: &Path) -> std::result::Result<SealedFamily, (bool, Value)> {
+    let (ws, children) = read_workspace(root)?;
+    draft::seal_family(&ws, &children).map_err(|(stage, faults)| checked(stage.as_str(), faults))
 }
 
 /// The current directory, when it is an authoring workspace.

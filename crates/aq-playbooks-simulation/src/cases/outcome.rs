@@ -3,11 +3,13 @@ use super::{Case, MAX_CASES, MIN_CASES};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 /// The outcome file the authoring agent's `save`, `ask` and `unable` write,
-/// relative to the workspace, and the most bytes it may have: 4 MiB. A
+/// relative to the workspace, and the most bytes the tools let it have by
+/// default: 4 MiB. The bound is a parameter of [`Outcome::to_bytes`] and
+/// [`Outcome::from_bytes`]: a host passes its own setting. A
 /// saved outcome holds the draft and every case, and a case spells out each
 /// call with its whole input, so 40 routing cases and their draft come to
 /// about 0.6 MiB (`a_forty_case_routing_save_fits_the_outcome_bound` in the
-/// CLI's tests). A host reads at most this many bytes, plus one to notice a
+/// CLI's tests). A host reads at most its bound, plus one byte to notice a
 /// longer file.
 pub const OUTCOME_FILE: &str = "out/outcome.json";
 pub const MAX_OUTCOME_BYTES: usize = 4_194_304;
@@ -120,11 +122,19 @@ pub enum OutcomeKind {
 pub enum Outcome {
     /// The draft and its cases; the digest of the artifact the agent's tools
     /// sealed and of the facts it was authored with.
+    ///
+    /// `children` holds each child playbook the workspace's
+    /// `children/<name>/` gave, by name, with its own draft, cases and
+    /// artifact digest; empty when it has none. A reader re-seals each child
+    /// from its own files and the child's draft, offers the sealed children
+    /// to the parent as callables, and re-runs each child's cases on it.
     Saved {
         draft: Value,
         cases: Vec<Case>,
         artifact: String,
         facts_digest: String,
+        #[serde(default)]
+        children: Vec<SavedChild>,
     },
     /// A question for the owner, about these sentences of the document.
     Question {
@@ -147,6 +157,50 @@ pub enum Outcome {
         file: Option<String>,
     },
 }
+/// A child playbook a save holds: the callable name the parent's `call`
+/// steps use, its draft, its cases and the digest of the artifact the
+/// agent's tools sealed it as. Every field is the agent's claim, as in
+/// [`Outcome`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedChild {
+    pub name: String,
+    pub draft: Value,
+    pub cases: Vec<Case>,
+    pub artifact: String,
+}
+
+fn check_cases(whose: &str, cases: &[Case]) -> Result<(), String> {
+    if (MIN_CASES..=MAX_CASES).contains(&cases.len()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{whose} has {} cases; at least {MIN_CASES} and at most {MAX_CASES}",
+            cases.len()
+        ))
+    }
+}
+
+fn check_children(children: &[SavedChild]) -> Result<(), String> {
+    let mut names = std::collections::BTreeSet::new();
+    for child in children {
+        let name = &child.name;
+        let valid = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+        if !valid {
+            return Err(format!("child name {name:?} is not a callable name"));
+        }
+        if !names.insert(name) {
+            return Err(format!("child {name:?} is saved twice"));
+        }
+        check_cases(&format!("child {name:?}"), &child.cases)?;
+        digest(&format!("child {name:?} artifact"), &child.artifact)?;
+    }
+    Ok(())
+}
+
 impl Outcome {
     pub fn kind(&self) -> OutcomeKind {
         match self {
@@ -162,16 +216,13 @@ impl Outcome {
                 cases,
                 artifact,
                 facts_digest,
+                children,
                 ..
             } => {
-                if !(MIN_CASES..=MAX_CASES).contains(&cases.len()) {
-                    return Err(format!(
-                        "a save has {} cases; at least {MIN_CASES} and at most {MAX_CASES}",
-                        cases.len()
-                    ));
-                }
+                check_cases("a save", cases)?;
                 digest("artifact", artifact)?;
-                digest("facts_digest", facts_digest)
+                digest("facts_digest", facts_digest)?;
+                check_children(children)
             }
             Self::Question {
                 question,
@@ -210,23 +261,24 @@ impl Outcome {
             }
         }
     }
-    /// The file's bytes: checked, and at most [`MAX_OUTCOME_BYTES`].
-    pub fn to_bytes(&self) -> anyhow::Result<Vec<u8>> {
+    /// The file's bytes: checked, and at most `max_bytes`, the bound the
+    /// host sets (the tools use [`MAX_OUTCOME_BYTES`]).
+    pub fn to_bytes(&self, max_bytes: usize) -> anyhow::Result<Vec<u8>> {
         self.check().map_err(anyhow::Error::msg)?;
         let mut bytes = serde_json::to_vec_pretty(self)?;
         bytes.push(b'\n');
         anyhow::ensure!(
-            bytes.len() <= MAX_OUTCOME_BYTES,
-            "the outcome is {} bytes; {OUTCOME_FILE} may be at most {MAX_OUTCOME_BYTES}. Shorten the draft or the cases.",
+            bytes.len() <= max_bytes,
+            "the outcome is {} bytes; {OUTCOME_FILE} may be at most {max_bytes}. Shorten the drafts or the cases.",
             bytes.len()
         );
         Ok(bytes)
     }
-    /// Reads an outcome file: at most [`MAX_OUTCOME_BYTES`], strict, checked.
-    pub fn from_bytes(bytes: &[u8]) -> anyhow::Result<Self> {
+    /// Reads an outcome file: at most `max_bytes`, strict, checked.
+    pub fn from_bytes(bytes: &[u8], max_bytes: usize) -> anyhow::Result<Self> {
         anyhow::ensure!(
-            bytes.len() <= MAX_OUTCOME_BYTES,
-            "the outcome is {} bytes; at most {MAX_OUTCOME_BYTES}",
+            bytes.len() <= max_bytes,
+            "the outcome is {} bytes; at most {max_bytes}",
             bytes.len()
         );
         let outcome: Self = serde_json::from_slice(bytes)?;

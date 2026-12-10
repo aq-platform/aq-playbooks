@@ -1,10 +1,11 @@
 use super::*;
 
 pub(super) fn seal(root: &Path, output: Option<String>) -> Result<(bool, Value)> {
-    let (_, artifact) = match sealed(root) {
+    let family = match sealed(root) {
         Ok(sealed) => sealed,
         Err(refusal) => return Ok(refusal),
     };
+    let artifact = &family.artifact;
     if let Some(output) = &output {
         let target = inside(root, output)?;
         let given = target.strip_prefix(root).unwrap_or(&target);
@@ -13,7 +14,7 @@ pub(super) fn seal(root: &Path, output: Option<String>) -> Result<(bool, Value)>
             "{output}: seal does not overwrite what the host gave the workspace or what save, ask and unable write ({}); write the artifact to a new name, such as sealed.artifact.json.",
             HOST_INPUTS.join(", ")
         );
-        write_inside(root, output, &canonical_bytes(&artifact)?)?;
+        write_inside(root, output, &canonical_bytes(artifact)?)?;
     }
     let registry = &artifact.content.registry;
     Ok((
@@ -25,23 +26,43 @@ pub(super) fn seal(root: &Path, output: Option<String>) -> Result<(bool, Value)>
             "commands": registry.commands.keys().collect::<Vec<_>>(),
             "events": registry.events.keys().collect::<Vec<_>>(),
             "written": output,
+            "children": family
+                .children
+                .iter()
+                .map(|c| json!({"name": c.name, "artifact": c.artifact.digest}))
+                .collect::<Vec<_>>(),
         }),
     ))
 }
 
 pub(super) fn try_case(root: &Path, case: String) -> Result<(bool, Value)> {
     let parsed = read_case(root, &case)?;
-    let (_, artifact) = match sealed(root) {
+    let family = match sealed(root) {
         Ok(sealed) => sealed,
         Err(refusal) => return Ok(refusal),
     };
-    let report = run_case(&artifact, &parsed)?;
+    // A child's case runs against that child.
+    let child = Path::new(&case)
+        .strip_prefix(CHILDREN_DIR)
+        .ok()
+        .and_then(|rest| rest.components().next())
+        .and_then(|name| name.as_os_str().to_str());
+    let artifact = match child {
+        None => &family.artifact,
+        Some(name) => match family.children.iter().find(|c| c.name == name) {
+            Some(child) => &child.artifact,
+            None => bail!(
+                "{case}: there is no child playbook {name:?}; a child's cases are in {CHILDREN_DIR}/<name>/{CASES_DIR}/, beside its {DRAFT_FILE}."
+            ),
+        },
+    };
+    let report = run_case(artifact, &parsed)?;
     Ok((report.passed, serde_json::to_value(report)?))
 }
 
 pub(super) fn compare(root: &Path) -> Result<(bool, Value)> {
-    let (_, next) = match sealed(root) {
-        Ok(sealed) => sealed,
+    let next = match sealed(root) {
+        Ok(sealed) => sealed.artifact,
         Err(refusal) => return Ok(refusal),
     };
     if !exists(root, PREVIOUS_FILE) {

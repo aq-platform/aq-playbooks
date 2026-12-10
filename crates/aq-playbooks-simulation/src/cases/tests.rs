@@ -720,10 +720,64 @@ fn a_sentence_is_quoted_from_its_lines() {
     );
     let bad = json!({"kind": "question", "question": "Which?",
                          "sentences": [{"line": 6, "end_line": 6, "text": "Last."}]});
-    assert!(Outcome::from_bytes(&serde_json::to_vec(&bad).unwrap()).is_err());
+    assert!(Outcome::from_bytes(&serde_json::to_vec(&bad).unwrap(), MAX_OUTCOME_BYTES).is_err());
     let unable = json!({"kind": "unable", "reason": "No command does it.", "line": 3,
             "end_line": 4, "sentence": two.text});
-    assert!(Outcome::from_bytes(&serde_json::to_vec(&unable).unwrap()).is_ok());
+    assert!(Outcome::from_bytes(&serde_json::to_vec(&unable).unwrap(), MAX_OUTCOME_BYTES).is_ok());
+}
+
+/// A save holds each child with its own cases and artifact, the children
+/// default to none, and the size bound is the one the reader passes.
+#[test]
+fn a_saved_outcome_holds_its_children_within_the_given_bound() {
+    let case = classified("feature", assessed(["design", "low"], &[]));
+    let cases: Vec<Case> = (0..MIN_CASES)
+        .map(|i| Case {
+            name: format!("case {i}"),
+            ..case.clone()
+        })
+        .collect();
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let child = |name: &str, cases: Vec<Case>| SavedChild {
+        name: name.into(),
+        draft: json!({}),
+        cases,
+        artifact: digest.clone(),
+    };
+    let saved = |children: Vec<SavedChild>| Outcome::Saved {
+        draft: json!({}),
+        cases: cases.clone(),
+        artifact: digest.clone(),
+        facts_digest: digest.clone(),
+        children,
+    };
+    let none = saved(vec![]);
+    let bytes = none.to_bytes(MAX_OUTCOME_BYTES).unwrap();
+    let written: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(written["children"], json!([]));
+    // An outcome written without `children` reads as one without children.
+    let mut bare = written.clone();
+    bare.as_object_mut().unwrap().remove("children");
+    let read = Outcome::from_bytes(&serde_json::to_vec(&bare).unwrap(), MAX_OUTCOME_BYTES);
+    assert_eq!(read.unwrap(), none);
+    // The bound is the reader's and the writer's own.
+    assert!(none.to_bytes(bytes.len() - 1).is_err());
+    assert!(Outcome::from_bytes(&bytes, bytes.len() - 1).is_err());
+    assert_eq!(Outcome::from_bytes(&bytes, bytes.len()).unwrap(), none);
+    let two = saved(vec![
+        child("land", cases.clone()),
+        child("build", cases.clone()),
+    ]);
+    assert!(two.check().is_ok());
+    let few = saved(vec![child("land", cases[..MIN_CASES - 1].to_vec())]);
+    assert!(few.check().unwrap_err().contains("child \"land\" has"));
+    let twice = saved(vec![
+        child("land", cases.clone()),
+        child("land", cases.clone()),
+    ]);
+    assert!(twice.check().unwrap_err().contains("twice"));
+    let dotted = saved(vec![child("a.b", cases.clone())]);
+    assert!(dotted.check().is_err());
 }
 
 /// Run by hand in release: `cargo test --release -p aq-playbooks-simulation

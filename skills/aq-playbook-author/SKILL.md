@@ -28,6 +28,7 @@ End with exactly one of `aq-playbooks save`, `aq-playbooks ask` or
 | `catalog.json` | the host | The contracts as JSON. It is large: use `aq-playbooks commands describe` instead. |
 | `draft.json` | you | The playbook. |
 | `cases/*.json` | you | 5 to 40 cases. |
+| `children/<name>/draft.json`, `children/<name>/cases/*.json` | you | When you split the document: each child playbook the parent calls by `<name>`, with its own 5 to 40 cases. See "Split a document into a parent and children". |
 | `out/outcome.json` | the tools | Written by `save`, `ask` or `unable`. Never write it yourself. |
 | `previous.artifact.json`, `previous/` | the host | When a playbook runs now: its artifact, and in `previous/` its document (`source.md`), draft and `cases/`. Read the previous document to see what the owner changed; use `aq-playbooks compare`, not the artifact. |
 | `GUIDE.md`, `LANGUAGE.md` | the host | This guide; every operation, expression, rule and diagnostic code. |
@@ -102,8 +103,11 @@ command before it prints, with `…` for text left out.
 4. Read the worked example closest to the document (`examples/`). Then write
    `draft.json`. `LANGUAGE.md` lists every operation and expression. Write
    commands and events by their names; the tool fills in their identities.
-   Map each step to the line of its sentence in `source_map`.
-5. Check the draft:
+   Map each step to the line of its sentence in `source_map`. When a
+   sequence repeats, or a phase of the document ends with an outcome of its
+   own, write it as a child playbook (see "Split a document into a parent
+   and children").
+5. Check the draft (and every child's):
 
    ```sh notify-when-ready
    aq-playbooks check
@@ -347,6 +351,56 @@ is refused with `call_mode`, a missing edge with `call_edges`, and a
 playbook the record does not offer with `call`. `LANGUAGE.md` shows a
 whole step. The called playbook runs under this playbook's authority, so
 the capabilities it needs count as this playbook's (`capability`).
+
+### Split a document into a parent and children
+
+One document can become a short parent playbook and the child playbooks it
+calls, all saved together. Split when the document has:
+
+- a repeated sequence: the same steps done from two places (landing a pull
+  request after a build and after no build), written once as a child and
+  called twice; or
+- a phase with its own outcome: a part that ends one of a few ways the rest
+  goes on by (rebuilding reports rebuilt, unchanged or that the supervisor
+  was told).
+
+Keep the rest in the parent. Do not split a sequence that is done once and
+whose end the parent never tests: a call costs a step and a case of its
+own. Aim for a short parent and children of comparable size.
+
+Write each child as `children/<name>/draft.json`, beside its own
+`children/<name>/cases/`. `<name>` is how the parent calls it: a `call`
+step with `dependency` `<name>`, mode `"wait"`, and an edge for each outcome
+of the child's entry, for `failed` and for `cancelled` (see "Call a
+playbook and wait for it"). `record.json` does not list children; you
+choose them. A child:
+
+- is written from the same `source.md`, maps its steps to its lines, and
+  reads the same facts;
+- may use only the commands, events and capabilities `record.json` gives;
+  it runs under the parent's authority;
+- has a `purpose` line of its own: what its part of the document does;
+- has no triggers: only the parent starts it.
+
+Every tool seals each child first and then the parent, calling the
+children just sealed. A fault in a child has a path under
+`children/<name>/`. A call that does not fit the child it calls (an entry
+it lacks, an outcome it never ends with, an input it does not accept) names
+the child and the step (`call_interface`). Try a child's cases against the
+child:
+
+```sh deliver-with-children
+aq-playbooks try children/land/cases/merged.json
+```
+
+```json output
+{"name": "merged", "passed": true, "outcome": "merged", "problems": []}
+```
+
+The parent's cases never run a child: each gives the child's result under
+`calls`, by its name (`LANGUAGE.md`, "Cases"), so cover each outcome of
+each call there. `save` runs every child's cases and the parent's, and
+saves them all, or nothing.
 
 ### Read a value only after the edge that returns it
 
@@ -631,7 +685,7 @@ for it"); if none does that part, ask the owner for a playbook that does.
 | Shapes followed (one per literal row, even rows with the same fields) | 1,000,000 | `draft_limit` |
 | `lookup` | 256 cases, each `when` 1024 bytes | `expression_limit` |
 | `let` | 16 bindings | `expression_limit` |
-| `out/outcome.json` (the draft and every case) | 4,194,304 bytes | refused by `save` |
+| `out/outcome.json` (every draft and every case, children included) | 4,194,304 bytes | refused by `save` |
 
 ```json diagnostic limit=steps
 {"code": "draft_limit", "path": "draft.json:steps", "message": "steps: the draft has 257 steps; a draft may have at most 256. Shorten it: one step per decision, with `lookup` and `let` for tables instead of chains of steps. If the document needs more than that, hand a part of it to a playbook this source may call (`CATALOG.md` lists them) with a `call` step; if none does that part, ask the owner for a playbook that does."}
@@ -661,5 +715,10 @@ imitate them.
   with `let`, a fallback on every way the judgment fails (an answer at
   once included), and 18 cases. Its `stuck/` document shows a choice the
   facts do not offer (`ask --lines`).
+
+- `deliver-with-children`, when the host ships it: one document made into
+  a parent that delivers a task's result and two children, `land` (called
+  from two places) and `rebuild` (a phase with its own outcome), each with
+  its own cases.
 
 Each `stuck/*.json` holds `why`, the command to `run`, and what it `writes`.
