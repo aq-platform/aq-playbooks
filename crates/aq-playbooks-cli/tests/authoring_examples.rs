@@ -21,7 +21,7 @@ use std::{
 /// Each example, the catalog it pins, the change `compare` reports against its
 /// `previous.artifact.json` (`None`: it has none, and `compare` says so), and
 /// the most steps its draft has.
-const EXAMPLES: [(&str, Catalog, Option<&str>, usize); 5] = [
+const EXAMPLES: [(&str, Catalog, Option<&str>, usize); 6] = [
     (
         "escalate-on-judgment",
         Catalog::V2_2,
@@ -32,6 +32,7 @@ const EXAMPLES: [(&str, Catalog, Option<&str>, usize); 5] = [
     ("route-to-environment", Catalog::V2_5, None, 17),
     ("land-pull-request", Catalog::V2_5, None, 11),
     ("deliver-with-callee", Catalog::V2_5, None, 36),
+    ("deliver-with-children", Catalog::V2_5, None, 29),
 ];
 /// The host catalog an example's `catalog.json` is kept from.
 #[derive(Clone, Copy)]
@@ -133,7 +134,12 @@ fn every_worked_example_checks_saves_and_its_cases_pass() {
             "{name}: catalog.json is not the pinned catalog as the record keeps it"
         );
 
-        let case_count = verify_cases(&root);
+        let case_count = verify_cases(&root, "cases");
+        // A child's cases pass against that child, as `try` runs them.
+        let children = child_names(&root);
+        for child in &children {
+            verify_cases(&root, &format!("children/{child}/cases"));
+        }
         // The sealed artifact verifies, and is the one save records.
         let sealed = ok(&root, &["seal", "--output", "sealed.artifact.json"]);
         let bytes = fs::read(root.join("sealed.artifact.json")).unwrap();
@@ -159,7 +165,258 @@ fn every_worked_example_checks_saves_and_its_cases_pass() {
         assert_eq!(outcome["kind"], "saved", "{name}");
         assert_eq!(outcome["artifact"], artifact.digest.as_str(), "{name}");
         assert_eq!(outcome["cases"].as_array().unwrap().len(), case_count);
+        let saved: Vec<&str> = outcome["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            saved,
+            children.iter().map(String::as_str).collect::<Vec<_>>(),
+            "{name}"
+        );
     }
+}
+
+/// The child playbooks of a workspace, by name: `children/<name>/`.
+fn child_names(root: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(root.join("children")) else {
+        return vec![];
+    };
+    let mut names: Vec<String> = entries
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// One workspace, one document: `deliver-with-children` rebuilds the
+/// `deliver-with-callee` and `land-pull-request` pair, and moves the
+/// rebuild phase into a child of its own. `save` holds the parent and both
+/// children, each with its own cases and sealed artifact, and the parent
+/// calls the children it just sealed.
+#[test]
+fn one_workspace_saves_a_parent_and_its_two_children() {
+    use aq_playbooks_compiler::draft::{Workspace, read_children, seal_family};
+
+    let dir = written("children");
+    let root = dir.0.join("deliver-with-children");
+    let parent = Workspace::read(&root).unwrap();
+    let drafts = read_children(&root).unwrap();
+    let family = seal_family(&parent, &drafts).unwrap();
+    assert_eq!(
+        family
+            .children
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["land", "rebuild"]
+    );
+    let saved = ok(&root, &["save"]);
+    assert_eq!(saved["artifact"], family.artifact.digest.as_str());
+    let outcome = json_file(&root.join("out/outcome.json"));
+    assert_eq!(outcome["artifact"], family.artifact.digest.as_str());
+    assert_eq!(outcome["draft"], json_file(&root.join("draft.json")));
+    assert_eq!(outcome["children"].as_array().unwrap().len(), 2);
+    for (saved, sealed) in outcome["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(&family.children)
+    {
+        let name = &sealed.name;
+        let child = sealed.artifact.content.playbook.clone();
+        assert_eq!(saved["name"], name.as_str());
+        assert_eq!(saved["artifact"], sealed.artifact.digest.as_str());
+        let draft = json_file(&root.join(format!("children/{name}/draft.json")));
+        assert_eq!(saved["draft"], draft);
+        let cases = fs::read_dir(root.join(format!("children/{name}/cases"))).unwrap();
+        assert_eq!(saved["cases"].as_array().unwrap().len(), cases.count());
+        // The child: bound under the parent, the parent's scope and
+        // authority, its own purpose, and no trigger of its own.
+        assert_eq!(child.id, format!("aq.deliver_with_children.{name}"));
+        assert_eq!(child.scope, parent.record.scope);
+        assert_eq!(child.purpose, draft["purpose"].as_str().unwrap());
+        assert!(child.triggers.is_empty());
+        assert!(
+            child
+                .required_capabilities
+                .is_subset(&parent.record.capabilities)
+        );
+        // The parent calls the artifact just sealed, with its interface.
+        let called = &family.artifact.content.dependencies[name];
+        assert_eq!(called.artifact, sealed.artifact.digest);
+        assert_eq!(called.binding, child.id);
+        assert_eq!(called.interfaces, child.entries);
+    }
+    // The landing child is the landing example's draft, unchanged.
+    let landing: Value = serde_json::from_str(
+        &fs::read_to_string(Path::new(ON_DISK).join("land-pull-request/draft.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(outcome["children"][0]["draft"], landing);
+    // The record lists no child: the workspace's children/ gives them.
+    assert!(parent.record.callables.is_empty());
+}
+
+/// A workspace without `children/` saves the outcome a single draft
+/// always has, with an empty `children` list.
+#[test]
+fn a_workspace_without_children_saves_an_empty_children_list() {
+    use aq_playbooks_compiler::draft::{Workspace, seal};
+
+    let dir = written("no-children");
+    let root = dir.0.join("land-pull-request");
+    let artifact = seal(&Workspace::read(&root).unwrap()).unwrap();
+    ok(&root, &["save"]);
+    let outcome = json_file(&root.join("out/outcome.json"));
+    let keys: BTreeSet<&str> = outcome
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        BTreeSet::from([
+            "kind",
+            "draft",
+            "cases",
+            "artifact",
+            "facts_digest",
+            "children"
+        ])
+    );
+    assert_eq!(outcome["children"], serde_json::json!([]));
+    assert_eq!(outcome["artifact"], artifact.digest.as_str());
+    assert_eq!(outcome["draft"], json_file(&root.join("draft.json")));
+}
+
+/// The diagnostics of a parent's call to a child (`steps.<step>`), with
+/// what `check` printed.
+fn call_faults(root: &Path, step: &str) -> (Value, Vec<Value>) {
+    let out = run(root, &["check"]);
+    assert!(!out.status.success());
+    let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let at = format!("draft.json:steps.{step}");
+    let found = printed["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["path"].as_str().unwrap().starts_with(&at))
+        .cloned()
+        .collect();
+    (printed, found)
+}
+
+/// A parent that calls a child with an input the child does not accept, an
+/// outcome the child cannot return, or an entry it does not have is
+/// refused, and the diagnostic names the child and the call step.
+#[test]
+fn a_call_that_does_not_fit_its_child_names_the_child_and_the_step() {
+    let dir = written("child-mismatch");
+    let root = dir.0.join("deliver-with-children");
+    let original = json_file(&root.join("draft.json"));
+    let write = |draft: &Value| {
+        fs::write(
+            root.join("draft.json"),
+            serde_json::to_vec_pretty(draft).unwrap(),
+        )
+        .unwrap()
+    };
+
+    // An outcome the child cannot return.
+    let mut draft = original.clone();
+    draft["steps"]["land"]["edges"]["merged_twice"] = "admit".into();
+    write(&draft);
+    let (printed, found) = call_faults(&root, "land");
+    assert_eq!(printed["stage"], "filling", "{printed:#}");
+    assert_eq!(found.len(), 1, "{printed:#}");
+    assert_eq!(found[0]["code"], "call_interface");
+    assert_eq!(found[0]["path"], "draft.json:steps.land.edges.merged_twice");
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("step land calls the child playbook \"land\""),
+        "{message}"
+    );
+    assert!(
+        message.contains("never ends with outcome \"merged_twice\""),
+        "{message}"
+    );
+
+    // An entry the child does not have.
+    let mut draft = original.clone();
+    draft["steps"]["rebuild"]["op"]["entry"] = "again".into();
+    write(&draft);
+    let (printed, found) = call_faults(&root, "rebuild");
+    assert_eq!(found.len(), 1, "{printed:#}");
+    assert_eq!(found[0]["code"], "call_interface");
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("step rebuild calls the child playbook \"rebuild\""),
+        "{message}"
+    );
+    assert!(message.contains("entry \"again\""), "{message}");
+
+    // A wrong input: the step is mapped to the child it calls.
+    let mut draft = original.clone();
+    draft["steps"]["u_land"]["op"]["input"]["fields"]["expected_head_sha"] =
+        serde_json::json!({"op": "literal", "value": 5});
+    write(&draft);
+    let (printed, found) = call_faults(&root, "u_land");
+    assert_eq!(printed["stage"], "validation", "{printed:#}");
+    assert!(!found.is_empty(), "{printed:#}");
+    for fault in &found {
+        let message = fault["message"].as_str().unwrap();
+        assert!(message.contains("expected_head_sha"), "{message}");
+        assert!(
+            message.contains("step u_land calls the child playbook \"land\""),
+            "{message}"
+        );
+    }
+
+    // A missing input field, and a save that is refused for it.
+    let mut draft = original.clone();
+    draft["steps"]["rebuild"]["op"]["input"] = serde_json::json!({"op": "object", "fields": {}});
+    write(&draft);
+    let (printed, found) = call_faults(&root, "rebuild");
+    assert!(!found.is_empty(), "{printed:#}");
+    assert!(
+        found.iter().all(|f| f["message"]
+            .as_str()
+            .unwrap()
+            .contains("step rebuild calls the child playbook \"rebuild\"")),
+        "{printed:#}"
+    );
+    let out = run(&root, &["save"]);
+    assert!(!out.status.success());
+    assert!(!root.join("out/outcome.json").exists());
+
+    // A child's own faults are placed in its directory: it carries its own
+    // purpose and has no trigger.
+    write(&original);
+    let child = root.join("children/rebuild/draft.json");
+    let mut draft = json_file(&child);
+    draft.as_object_mut().unwrap().remove("purpose");
+    draft["triggers"] = json_file(&root.join("draft.json"))["triggers"].clone();
+    fs::write(&child, serde_json::to_vec_pretty(&draft).unwrap()).unwrap();
+    let out = run(&root, &["check"]);
+    let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let paths: BTreeSet<&str> = printed["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        BTreeSet::from([
+            "children/rebuild/draft.json:purpose",
+            "children/rebuild/draft.json:triggers"
+        ]),
+        "{printed:#}"
+    );
 }
 
 /// Extracting the two landing sequences preserves their boundary: the caller
@@ -575,28 +832,28 @@ fn an_answer_at_once_takes_the_invokes_own_edge() {
     );
 }
 
-fn verify_cases(root: &Path) -> usize {
+fn verify_cases(root: &Path, dir: &str) -> usize {
     let name = root.display();
     // Every case passes, and is named after its file.
-    let mut cases: Vec<String> = fs::read_dir(root.join("cases"))
+    let mut cases: Vec<String> = fs::read_dir(root.join(dir))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     cases.sort();
     assert!(cases.len() >= 5, "{name} has {} cases", cases.len());
     for file in &cases {
-        verify_case(root, file);
+        verify_case(root, dir, file);
     }
     cases.len()
 }
 
-fn verify_case(root: &Path, file: &str) {
+fn verify_case(root: &Path, dir: &str, file: &str) {
     let name = root.display();
-    let report = ok(root, &["try", &format!("cases/{file}")]);
+    let report = ok(root, &["try", &format!("{dir}/{file}")]);
     assert_eq!(report["passed"], true, "{name} {file}: {report:#}");
     // A case lists every call the run makes, in order, each with
     // its whole input, and gives no return the run does not use.
-    let case = json_file(&root.join("cases").join(file));
+    let case = json_file(&root.join(dir).join(file));
     let made: Vec<Value> = report["calls"]
         .as_array()
         .unwrap()

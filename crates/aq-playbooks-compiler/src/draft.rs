@@ -11,6 +11,10 @@
 //! | `facts.json` | the host | named fixed facts, captured as definitions |
 //! | `draft.json` | the agent | the playbook, with contract names |
 //!
+//! It may also hold child playbooks the parent calls, each in
+//! `children/<name>/draft.json`; [`read_children`] reads them and
+//! [`seal_family`] seals them, then the parent (see the `children` module).
+//!
 //! `draft.json` is a [`Playbook`] with these differences: an invoke's
 //! `command`, a wait's `event` and a trigger's `event` are contract names
 //! (strings); `id`, `scope` and `required_capabilities` may be left out (the
@@ -38,12 +42,14 @@ mod json;
 use json::{contract_positions, parse};
 mod duration;
 use duration::duration_faults;
+mod children;
 mod fill;
 use crate::{
     COMPILER_VERSION, ChangeKind, CompileInput, Diagnostic, Proposal, SemanticDiff, compile,
     semantic_diff, validate,
 };
 use aq_playbooks_model::*;
+pub use children::*;
 pub use fill::fill;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -274,20 +280,7 @@ impl Workspace {
                 f,
             )
         });
-        let draft = keep(read_file(dir, DRAFT_FILE, MAX_DRAFT_BYTES), f).and_then(|t| {
-            let limits = draft_limits(0, t.len());
-            if !limits.is_empty() {
-                f.extend(limits);
-                return None;
-            }
-            let value = keep(parse::<Value>(DRAFT_FILE, &t, true, None), f)?;
-            let names = contract_positions(&value);
-            if !names.is_empty() {
-                f.extend(names);
-                return None;
-            }
-            keep(parse::<Draft>(DRAFT_FILE, &t, true, Some(&value)), f).map(|_| value)
-        });
+        let draft = read_draft(dir, f);
         match (markdown, record, catalog, facts, draft) {
             (Some(markdown), Some(record), Some(catalog), Some(facts), Some(draft)) => Ok(Self {
                 markdown,
@@ -299,6 +292,25 @@ impl Workspace {
             _ => Err(faults),
         }
     }
+}
+
+/// `draft.json` in `dir`: bounded, parsed and in the draft's shape, or
+/// `None` with its faults added to `f`.
+fn read_draft(dir: &Path, f: &mut Vec<Diagnostic>) -> Option<Value> {
+    keep(read_file(dir, DRAFT_FILE, MAX_DRAFT_BYTES), f).and_then(|t| {
+        let limits = draft_limits(0, t.len());
+        if !limits.is_empty() {
+            f.extend(limits);
+            return None;
+        }
+        let value = keep(parse::<Value>(DRAFT_FILE, &t, true, None), f)?;
+        let names = contract_positions(&value);
+        if !names.is_empty() {
+            f.extend(names);
+            return None;
+        }
+        keep(parse::<Draft>(DRAFT_FILE, &t, true, Some(&value)), f).map(|_| value)
+    })
 }
 
 /// The complete source: the `---aq-playbook` header the tool writes, then the
