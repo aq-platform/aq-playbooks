@@ -1,6 +1,7 @@
 //! Versioned, bounded portable workflow format. See FORMAT.md for canonical rules.
 mod draft;
 mod evaluation;
+pub mod explain;
 mod extensions;
 pub use evaluation::eval;
 mod compatibility;
