@@ -1,0 +1,43 @@
+name: Harness release checks
+on:
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialize listing + creation, including manual runs. Never cancel a create.
+concurrency:
+  group: harness-release-tickets
+  cancel-in-progress: false
+
+jobs:
+  releases:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Check out qualified worker revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: aq-platform/aq-worker
+          ref: 3f06b424743bb89838a676092e48511c69634862
+          path: worker
+          persist-credentials: false
+      - name: Check feeds and file bump tickets
+        env:
+          # Fine-grained token: aq-worker Issues read/write; no Contents write.
+          GH_TOKEN: ${{ secrets.HARNESS_RELEASE_ISSUES_TOKEN }}
+        run: python3 -B scripts/schedule-harness-releases.py --worker worker --report "$RUNNER_TEMP/harness-releases.json"
+      - name: Publish feed status
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/harness-releases.json" ]; then
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"
+            cat "$RUNNER_TEMP/harness-releases.json" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Release monitoring failed before feed results were available. See job logs.' >> "$GITHUB_STEP_SUMMARY"
+          fi
