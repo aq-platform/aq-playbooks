@@ -21,6 +21,8 @@ jobs:
           rustup toolchain install 1.96.1 --profile minimal --component rustfmt
           rustup override set 1.96.1
       - run: cargo fmt --all --check
+      - name: Test harness release monitoring offline
+        run: python3 -B -m unittest discover -s scripts/tests -p test_harness_releases.py -v
       - run: cargo test --locked --workspace
       - name: Exercise the PostgreSQL adapter and administration CLI
         run: crates/aq-playbooks-postgres/scripts/test-postgres.sh
