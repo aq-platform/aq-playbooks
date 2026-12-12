@@ -563,6 +563,12 @@ does not give. Use another command or playbook, or give up with `unable`.
 The draft sets `id`, `scope` or `required_capabilities` to something else
 than the tool writes. Leave them out.
 
+### invalid_scope
+A scope is invalid, including `project:` with a missing or malformed UUID.
+Use `project`, or `project:<uuid>` with a valid UUID when the
+`scoped_playbooks` feature is enabled. If the scope comes from a host file,
+give up with `unable` and name that file.
+
 ### source_map
 A `source_map` entry names no step, or a line outside `source.md`.
 
