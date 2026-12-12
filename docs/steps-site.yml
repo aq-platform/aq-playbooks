@@ -1,0 +1,13 @@
+site_name: Playbook step reference
+docs_dir: steps
+site_dir: /tmp/aq-step-site
+use_directory_urls: false
+nav:
+  - Overview: index.md
+  - invoke: invoke.md
+  - decide: decide.md
+  - wait: wait.md
+  - call: call.md
+  - join: join.md
+  - for_each: for_each.md
+  - return: return.md

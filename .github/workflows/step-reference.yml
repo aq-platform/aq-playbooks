@@ -1,0 +1,26 @@
+name: Step reference site
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install site builder
+        run: |
+          python3 -m venv "$RUNNER_TEMP/step-site-venv"
+          "$RUNNER_TEMP/step-site-venv/bin/pip" install --cache-dir "$RUNNER_TEMP/pip-cache" mkdocs==1.6.1
+      - name: Build reference pages
+        run: '"$RUNNER_TEMP/step-site-venv/bin/mkdocs" build --strict --config-file docs/steps-site.yml --site-dir "$RUNNER_TEMP/step-site"'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: step-reference-${{ github.ref_name }}
+          path: ${{ runner.temp }}/step-site/
+          if-no-files-found: error
