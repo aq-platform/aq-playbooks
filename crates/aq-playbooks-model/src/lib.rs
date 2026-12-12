@@ -3,6 +3,7 @@
 pub mod explain;
 mod draft;
 mod evaluation;
+pub mod explain;
 mod extensions;
 pub use evaluation::eval;
 mod compatibility;
