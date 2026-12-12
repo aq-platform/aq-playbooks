@@ -1,6 +1,4 @@
 //! Versioned, bounded portable workflow format. See FORMAT.md for canonical rules.
-#[cfg(feature = "scoped_playbooks")]
-pub mod explain;
 mod draft;
 mod evaluation;
 pub mod explain;
