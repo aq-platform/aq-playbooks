@@ -87,7 +87,8 @@ impl ScheduleConfiguration {
 pub(super) fn check_event(artifact: &Artifact, scope: &str, event: &ContractRef) -> Result<()> {
     let contract = artifact.content.registry.events.get(&event.name);
     if !contract.is_some_and(|c| {
-        c.scopes.contains(scope) && c.fingerprint().is_ok_and(|hash| hash == event.fingerprint)
+        scope_allowed(&c.scopes, scope)
+            && c.fingerprint().is_ok_and(|hash| hash == event.fingerprint)
     }) || !artifact
         .content
         .playbook

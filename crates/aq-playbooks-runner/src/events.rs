@@ -35,6 +35,7 @@ impl EventIngress<'_> {
         event: EventEnvelope,
         target: Option<&str>,
     ) -> Result<Option<EventDisposition>> {
+        validate_scope(&event.scope)?;
         let identity = self.identify(s, &event)?;
         match self.replay(s, &identity, &event.contract)? {
             Replay::New => {}
@@ -119,7 +120,7 @@ impl EventIngress<'_> {
     fn window(&self, s: &State, event: &EventEnvelope) -> Result<u64> {
         let contract = find_event(s, &event.contract)?;
         if !contract.trusted_producers.contains(self.producer)
-            || !contract.scopes.contains(&event.scope)
+            || !scope_allowed(&contract.scopes, &event.scope)
         {
             return Err(Error::Refused("event producer or scope".into()));
         }

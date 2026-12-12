@@ -58,7 +58,8 @@ pub struct ScriptedHost {
 }
 impl Host for ScriptedHost {
     fn authorize(&self, a: &Authority, c: &CommandContract) -> bool {
-        c.capabilities.is_subset(&a.capabilities) && c.scopes.contains(&a.scope)
+        c.capabilities.is_subset(&a.capabilities)
+            && aq_playbooks_model::scope_allowed(&c.scopes, &a.scope)
     }
     fn dispatch(&mut self, i: &Intent) -> DispatchResult {
         self.invocations.push(i.id.clone());

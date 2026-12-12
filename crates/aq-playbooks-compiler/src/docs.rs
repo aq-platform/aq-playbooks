@@ -79,9 +79,18 @@ pub const CATALOG_2_7_REGISTRY: &str =
     include_str!("../../../contracts/aq-host-2.7.0/registry.json");
 pub const CATALOG_2_7_NOTES: &str = include_str!("../../../contracts/aq-host-2.7.0/notes.json");
 
+/// Catalog 2.10.0 adds project UUID scope registrations.
+#[cfg(feature = "scoped_playbooks")]
+pub const CATALOG_2_10_REGISTRY: &str =
+    include_str!("../../../contracts/aq-host-2.10.0/registry.json");
+#[cfg(feature = "scoped_playbooks")]
+pub const CATALOG_2_10_NOTES: &str = include_str!("../../../contracts/aq-host-2.10.0/notes.json");
+
 /// Authoring notes for a registration that matches a published host contract.
 pub fn published_notes(kind: &str, name: &str, contract: &Value) -> Option<Value> {
     for (registry, notes) in [
+        #[cfg(feature = "scoped_playbooks")]
+        (CATALOG_2_10_REGISTRY, CATALOG_2_10_NOTES),
         (CATALOG_REGISTRY, CATALOG_NOTES),
         (CATALOG_2_4_REGISTRY, CATALOG_2_4_NOTES),
         (CATALOG_2_5_REGISTRY, CATALOG_2_5_NOTES),

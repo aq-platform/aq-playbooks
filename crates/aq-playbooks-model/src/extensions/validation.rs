@@ -4,6 +4,16 @@ use std::collections::BTreeMap;
 
 pub(super) fn check(name: &str, registry: &Registry, notes: &Value) -> Result<(), ModelError> {
     let namespace = Namespace::new(name)?;
+    for scope in registry
+        .commands
+        .values()
+        .flat_map(|c| &c.scopes)
+        .chain(registry.events.values().flat_map(|e| &e.scopes))
+    {
+        if scope != crate::PROJECT_SCOPE_PATTERN {
+            crate::validate_scope(scope)?;
+        }
+    }
     for (key, command) in &registry.commands {
         namespace.command(key, command)?;
     }
@@ -114,7 +124,7 @@ impl<'a> Namespace<'a> {
 
     fn command_access(&self, command: &CommandContract) -> bool {
         command.recovery == Recovery::KeyedIdempotent
-            && only(&command.scopes, "project")
+            && project_scopes(&command.scopes)
             && only(&command.capabilities, &self.capability)
     }
 
@@ -123,7 +133,7 @@ impl<'a> Namespace<'a> {
         let error = |message: &str| {
             ModelError::Invalid(format!("extension {}: event {key:?} {message}", self.name))
         };
-        if !only(&event.trusted_producers, &self.capability) || !only(&event.scopes, "project") {
+        if !only(&event.trusted_producers, &self.capability) || !project_scopes(&event.scopes) {
             return Err(error(&format!(
                 "requires project scope and trusted producer {}",
                 self.capability
@@ -146,3 +156,15 @@ mod constraints;
 use constraints::{
     host_refusal, only, valid_command_bounds, valid_event_bounds, valid_event_fields,
 };
+
+fn project_scopes(scopes: &std::collections::BTreeSet<String>) -> bool {
+    if !cfg!(feature = "scoped_playbooks") {
+        return only(scopes, "project");
+    }
+    !scopes.is_empty()
+        && scopes.iter().all(|scope| {
+            scope == "project"
+                || scope == crate::PROJECT_SCOPE_PATTERN
+                || (scope.starts_with("project:") && crate::validate_scope(scope).is_ok())
+        })
+}

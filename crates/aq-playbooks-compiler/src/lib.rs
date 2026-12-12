@@ -84,6 +84,8 @@ pub fn parse_source_header(source: &str) -> Result<SourceHeader, Diagnostic> {
             "unsupported source format",
         ));
     }
+    validate_scope(&header.scope)
+        .map_err(|error| Diagnostic::error("invalid_scope", "source.scope", error.to_string()))?;
     Ok(header)
 }
 fn content(input: &CompileInput, header: SourceHeader) -> ArtifactContent {

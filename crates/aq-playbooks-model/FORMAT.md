@@ -316,3 +316,22 @@ produce only declared caller outcomes with assignable output schemas. Admission
 also validates scope, current caller authority, and the entire selected acyclic
 closure against one catalog revision, then freezes exact hashes for all children.
 Changing activation cannot retarget an already admitted root or its grandchildren.
+
+## Project scopes
+
+The `scoped_playbooks` Cargo feature is off by default. When enabled, source
+headers, playbooks, activation authority, dependencies, schedules and event
+envelopes accept `project:<uuid>` as well as legacy `project`. The UUID has
+8-4-4-4-12 hexadecimal digits separated by hyphens. Invalid scopes, including
+`project:` and a malformed UUID, are refused with the named `invalid_scope`
+validation error. Scope strings are preserved without normalization.
+
+Catalog 2.10.0 adds `project:<uuid>` to command and event scope registrations.
+This marker accepts concrete project UUID scopes during contract eligibility
+checks; it cannot be an event's or activation's scope. Earlier catalogs remain
+frozen. A concrete scope explicitly listed in a custom registration is also valid.
+Trigger indexing, destinations, dependencies and wait correlation use exact
+concrete string equality: `project:<A>` never matches `project:<B>` or `project`.
+The in-memory and Postgres adapters retain the same strings. The CLI forwards
+the feature to its libraries; without it, behavior and catalog defaults are
+unchanged. No new step kinds, command lists, call restrictions or limits are added.

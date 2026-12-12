@@ -23,7 +23,7 @@ pub struct FakeHost {
 impl Host for FakeHost {
     fn authorize(&self, a: &Authority, c: &CommandContract) -> bool {
         c.capabilities.is_subset(&a.capabilities)
-            && c.scopes.contains(&a.scope)
+            && aq_playbooks_model::scope_allowed(&c.scopes, &a.scope)
             && c.capabilities.is_disjoint(&self.revoked)
     }
     fn dispatch(&mut self, i: &Intent) -> DispatchResult {

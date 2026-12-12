@@ -17,7 +17,9 @@ pub use schema::Schema;
 use schema_types::{
     is_boolean, is_no_type, literal_schema, merge_schema, no_type, schema_path, union_schemas,
 };
+mod scopes;
 mod structure;
+pub use scopes::{PROJECT_SCOPE_PATTERN, scope_allowed, validate_scope};
 mod typing;
 pub use draft::{DraftSize, MAX_DRAFT_EXPANSION, MAX_DRAFT_EXPANSION_TOTAL, MAX_DRAFT_SCOPE};
 pub use extensions::CatalogExtension;
@@ -483,6 +485,8 @@ pub struct Artifact {
 }
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
+    #[error("invalid_scope: {0}")]
+    InvalidScope(String),
     #[error("invalid model: {0}")]
     Invalid(String),
     #[error("JSON: {0}")]
@@ -593,6 +597,7 @@ impl Artifact {
 
 /// Validates a bounded event against its captured executable registration.
 pub fn validate_event(event: &EventEnvelope, registry: &Registry) -> Result<(), ModelError> {
+    validate_scope(&event.scope)?;
     let c = registry
         .events
         .get(&event.contract.name)
@@ -622,7 +627,7 @@ fn validate_event_identity(
     contract: &EventContract,
 ) -> Result<(), ModelError> {
     let trusted = contract.trusted_producers.contains(&event.producer)
-        && contract.scopes.contains(&event.scope);
+        && scope_allowed(&contract.scopes, &event.scope);
     if event.event_id.is_empty() || !trusted {
         return Err(ModelError::Invalid(
             "event identity/producer/scope refused".into(),

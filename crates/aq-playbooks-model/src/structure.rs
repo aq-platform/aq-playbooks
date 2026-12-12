@@ -74,7 +74,25 @@ impl ArtifactContent {
 
     fn validate_source_identity(&self, issues: &mut Vec<ValidationIssue>) {
         let p = &self.playbook;
-        let valid_names = valid_name(&p.id) && valid_name(&p.scope);
+        let valid_names = valid_name(&p.id)
+            && (valid_name(&p.scope)
+                || (cfg!(feature = "scoped_playbooks") && validate_scope(&p.scope).is_ok()));
+        if let Err(error) = validate_scope(&p.scope) {
+            issue(
+                issues,
+                "invalid_scope",
+                "playbook.scope",
+                &error.to_string(),
+            );
+        }
+        if let Err(error) = validate_scope(&self.source.header.scope) {
+            issue(
+                issues,
+                "invalid_scope",
+                "source.header.scope",
+                &error.to_string(),
+            );
+        }
         let matches_header = p.id == self.source.header.id && p.scope == self.source.header.scope;
         if !valid_names || !matches_header {
             issue(
@@ -182,6 +200,9 @@ impl ArtifactContent {
         let mut bindings = BTreeSet::new();
         for (name, d) in &self.dependencies {
             let mut check = ChecksAt::member("dependencies", name, issues);
+            if let Err(error) = validate_scope(&d.scope) {
+                check.report("invalid_scope", &error.to_string());
+            }
             check.require(
 "dependency",
 dependency_matches(name,d,p),"dependency requires a reference artifact, same scope, declared interfaces and covered capabilities");
@@ -259,7 +280,7 @@ dependency_matches(name,d,p),"dependency requires a reference artifact, same sco
                         "trigger event fingerprint mismatch",
                     );
                 }
-                if !e.scopes.contains(&p.scope) {
+                if !scope_allowed(&e.scopes, &p.scope) {
                     issue(
                         issues,
                         "authority",

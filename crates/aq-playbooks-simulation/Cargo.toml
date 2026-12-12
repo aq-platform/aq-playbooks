@@ -13,3 +13,7 @@ anyhow.workspace = true
 
 [dev-dependencies]
 aq-playbooks-compiler.workspace = true
+
+[features]
+default = []
+scoped_playbooks = ["aq-playbooks-model/scoped_playbooks", "aq-playbooks-runner/scoped_playbooks", "aq-playbooks-compiler/scoped_playbooks"]

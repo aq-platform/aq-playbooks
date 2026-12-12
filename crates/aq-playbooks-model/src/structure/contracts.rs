@@ -44,6 +44,7 @@ impl ChecksAt<'_> {
         for schema in command.outcomes.values() {
             self.schema(schema);
         }
+        self.scopes(&command.scopes);
         self.command_limits(command);
     }
 
@@ -122,7 +123,17 @@ protected, "protected output fields must exist in a declared outcome and cannot 
             );
         }
     }
+    fn scopes(&mut self, scopes: &BTreeSet<String>) {
+        for scope in scopes {
+            if scope != PROJECT_SCOPE_PATTERN {
+                if let Err(error) = validate_scope(scope) {
+                    self.report("invalid_scope", &error.to_string());
+                }
+            }
+        }
+    }
     fn event(&mut self, name: &str, e: &EventContract) {
+        self.scopes(&e.scopes);
         self.require(
             "event_contract",
             registered_event(name, e),
