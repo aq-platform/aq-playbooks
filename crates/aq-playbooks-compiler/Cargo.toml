@@ -8,3 +8,7 @@ aq-playbooks-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+
+[features]
+default = []
+scoped_playbooks = ["aq-playbooks-model/scoped_playbooks"]

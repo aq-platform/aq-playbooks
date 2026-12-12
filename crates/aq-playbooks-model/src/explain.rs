@@ -15,3 +15,8 @@ pub fn step_reference(kind: &Operation) -> &'static str {
         Operation::Return { .. } => include_str!("../../../docs/steps/return.md"),
     }
 }
+
+#[cfg(feature = "scoped_playbooks")]
+mod describe;
+#[cfg(feature = "scoped_playbooks")]
+pub use describe::*;
