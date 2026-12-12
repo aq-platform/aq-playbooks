@@ -82,7 +82,7 @@ impl StepExecution<'_> {
         if !contract
             .capabilities
             .is_subset(&self.run.authority.capabilities)
-            || !contract.scopes.contains(&self.run.authority.scope)
+            || !scope_allowed(&contract.scopes, &self.run.authority.scope)
         {
             return Err(Error::Refused("command authority ceiling".into()));
         }

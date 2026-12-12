@@ -200,7 +200,9 @@ impl StepCheck<'_> {
             );
         }
         let p = &self.artifact.playbook;
-        if !c.scopes.contains(&p.scope) || !c.capabilities.is_subset(&p.required_capabilities) {
+        if !scope_allowed(&c.scopes, &p.scope)
+            || !c.capabilities.is_subset(&p.required_capabilities)
+        {
             self.report(
                 "authority",
                 "command scope/capabilities not declared by playbook",
@@ -244,7 +246,8 @@ impl StepCheck<'_> {
                 "event exact contract fingerprint mismatch",
             );
         }
-        if !event.scopes.contains(&self.artifact.playbook.scope) || deadline_ms > event.retention_ms
+        if !scope_allowed(&event.scopes, &self.artifact.playbook.scope)
+            || deadline_ms > event.retention_ms
         {
             self.report(
                 "wait_horizon",

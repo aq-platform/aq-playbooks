@@ -147,6 +147,7 @@ impl RetentionPolicy {
 }
 
 pub(super) fn check_authority(artifact: &Artifact, authority: &Authority) -> Result<()> {
+    validate_scope(&authority.scope)?;
     if artifact.content.playbook.scope != authority.scope
         || !artifact
             .content

@@ -125,6 +125,7 @@ pub struct SchedulePlan {
 }
 impl FixedIntervalSchedule {
     pub fn validate(&self) -> Result<(), ModelError> {
+        crate::validate_scope(&self.scope)?;
         let named = [&self.id, &self.scope, &self.revision]
             .iter()
             .all(|name| (1..=128).contains(&name.len()));

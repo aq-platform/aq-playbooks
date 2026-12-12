@@ -114,3 +114,17 @@ pub const MANIFEST_2_7_JSON: &str = include_str!("../../../contracts/aq-host-2.7
 pub fn catalog_v2_7() -> Registry {
     serde_json::from_str(REGISTRY_2_7_JSON).expect("published AQ host registry 2.7.0")
 }
+
+/// Host catalog 2.10.0: explicit project UUID scope registrations.
+#[cfg(feature = "scoped_playbooks")]
+pub const VERSION_2_10: &str = "2.10.0";
+#[cfg(feature = "scoped_playbooks")]
+pub const REGISTRY_2_10_JSON: &str =
+    include_str!("../../../contracts/aq-host-2.10.0/registry.json");
+#[cfg(feature = "scoped_playbooks")]
+pub const MANIFEST_2_10_JSON: &str =
+    include_str!("../../../contracts/aq-host-2.10.0/manifest.json");
+#[cfg(feature = "scoped_playbooks")]
+pub fn catalog_v2_10() -> Registry {
+    serde_json::from_str(REGISTRY_2_10_JSON).expect("published AQ host registry 2.10.0")
+}

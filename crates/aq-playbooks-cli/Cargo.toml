@@ -20,4 +20,6 @@ anyhow.workspace = true
 zeroize = "1"
 
 [features]
+default = []
+scoped_playbooks = ["aq-playbooks-model/scoped_playbooks", "aq-playbooks-compiler/scoped_playbooks", "aq-playbooks-runner/scoped_playbooks", "aq-playbooks-postgres/scoped_playbooks", "aq-playbooks-simulation/scoped_playbooks"]
 postgres-tests = []

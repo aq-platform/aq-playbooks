@@ -4,6 +4,8 @@ version = "0.2.0"
 edition.workspace = true
 
 [features]
+default = []
+scoped_playbooks = ["aq-playbooks-model/scoped_playbooks", "aq-playbooks-runner/scoped_playbooks"]
 postgres-tests = []
 
 [dependencies]
