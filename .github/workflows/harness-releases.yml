@@ -34,10 +34,11 @@ jobs:
       - name: Publish feed status
         if: always()
         run: |
+          echo "Workflow revision: \`$GITHUB_SHA\`" >> "$GITHUB_STEP_SUMMARY"
           if [ -f "$RUNNER_TEMP/harness-releases.json" ]; then
             echo '```json' >> "$GITHUB_STEP_SUMMARY"
             cat "$RUNNER_TEMP/harness-releases.json" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           else
-            echo 'Release monitoring failed before feed results were available. See job logs.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Release monitoring failed before feed results were available. See job logs. If the secret HARNESS_RELEASE_ISSUES_TOKEN is missing or rejected, the report names that prerequisite.' >> "$GITHUB_STEP_SUMMARY"
           fi

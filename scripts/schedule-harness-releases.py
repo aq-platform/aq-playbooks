@@ -8,9 +8,32 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 
 WORKER_REPOSITORY = "aq-platform/aq-worker"
+SECRET_NAME = "HARNESS_RELEASE_ISSUES_TOKEN"
+REQUIRED_ACCESS = f"fine-grained token for {WORKER_REPOSITORY} with Issues read/write and metadata read"
+
+
+class IssuesCredentialError(Exception):
+    """The Issues credential is missing or rejected. Never carries credential values."""
+
+    def __init__(self, status, http_status=None):
+        self.status = status
+        self.http_status = http_status
+        if status == "missing":
+            detail = f"Actions secret {SECRET_NAME} is missing or empty"
+        else:
+            detail = f"GitHub Issues API returned HTTP {http_status}: {SECRET_NAME} is invalid, expired or lacks access"
+        self.detail = f"{detail}. Required: {REQUIRED_ACCESS}. See docs/operations/harness-release-monitoring.md"
+        super().__init__(self.detail)
+
+    def as_record(self):
+        record = {"name": SECRET_NAME, "status": self.status, "detail": self.detail}
+        if self.http_status is not None:
+            record["http_status"] = self.http_status
+        return record
 
 
 class Tickets:
@@ -25,8 +48,14 @@ class Tickets:
                      "Accept": "application/vnd.github+json",
                      "Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(request) as response:
-            return json.load(response)
+        try:
+            with urllib.request.urlopen(request) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            if error.code == 401:
+                # Do not chain: the request object carries the Authorization header.
+                raise IssuesCredentialError("rejected", 401) from None
+            raise
 
     def markers(self):
         # Include closed issues and every page: completing a bump does not permit
@@ -142,6 +171,14 @@ def check(worker, revision, tickets, report):
     return 1 if failed else 0
 
 
+def credential_failure(error, revision, report):
+    """Stop before feeds/tickets and leave a summary naming the prerequisite."""
+    print(f"::error title=Release monitoring prerequisite failed::{error.detail}", file=sys.stderr, flush=True)
+    report.write_text(json.dumps(
+        {"worker_revision": revision, "feeds": [], "prerequisite": error.as_record()}, indent=2) + "\n")
+    return 2
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", required=True, type=Path)
@@ -149,7 +186,13 @@ def main():
     args = parser.parse_args()
     revision = subprocess.check_output(
         ["git", "-C", str(args.worker), "rev-parse", "HEAD"], text=True).strip()
-    return check(args.worker.resolve(), revision, Tickets(os.environ["GH_TOKEN"]), args.report)
+    token = os.environ.get("GH_TOKEN", "").strip()
+    if not token:
+        return credential_failure(IssuesCredentialError("missing"), revision, args.report)
+    try:
+        return check(args.worker.resolve(), revision, Tickets(token), args.report)
+    except IssuesCredentialError as error:
+        return credential_failure(error, revision, args.report)
 
 
 if __name__ == "__main__":
