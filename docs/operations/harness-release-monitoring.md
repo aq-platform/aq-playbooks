@@ -16,6 +16,43 @@ repositories. The workflow itself has only Contents read permission. No secret
 is needed for offline tests. Missing authorization fails the job; it must never
 be interpreted as evidence that pins are current.
 
+## Credential failures and recovery
+
+The wrapper checks the Issues credential before it reads feeds or files tickets:
+
+- Secret missing or empty (`GH_TOKEN` blank): exit code 2 with no request sent
+  to GitHub. The log shows `::error ... HARNESS_RELEASE_ISSUES_TOKEN is missing
+  or empty`.
+- Issues API HTTP 401 on the first lookup: exit code 2 before any feed check or
+  ticket creation. The log and summary report `prerequisite.status: "rejected"`
+  with `http_status: 401` (token revoked, expired, wrong owner, or not granted
+  access to aq-worker).
+- Other Issues HTTP errors (403, 5xx, network) keep their genuine failure
+  status and are not reported as credential problems.
+
+The job summary then contains `"feeds": []` and a `prerequisite` object naming
+`HARNESS_RELEASE_ISSUES_TOKEN`. Messages never contain the token or the
+Authorization header.
+
+Owner/operator recovery (credential provisioning is owned by the operator, not
+this repository):
+
+1. Reissue or fix the existing repository Actions secret
+   `HARNESS_RELEASE_ISSUES_TOKEN`: fine-grained token, resource owner
+   aq-platform, repository **aq-platform/aq-worker** only, permissions Issues
+   read/write and Metadata read, no Contents write.
+2. Record the exact current `main` SHA (`git rev-parse origin/main`).
+3. Run **Harness release checks** via workflow dispatch on `main` and confirm the
+   run's `Workflow revision` summary line equals that SHA.
+4. Recovery evidence: that SHA, the successful run URL, and the feed summary
+   (every feed `current`, `ticket_exists`, `ticket_created` or the expected
+   `unavailable` for Antigravity, with no `prerequisite` object).
+
+The failing live run was 49180878626 on main
+e8b8241f85b75f96251db3a7e8ed68ff84cf15a9 (HTTP 401 at the first Issues lookup);
+restoration and the live rerun are tracked separately under owner decision
+b7c41e2a rev 1.
+
 The wrapper invokes the worker checker once per catalog harness with a temporary
 single-entry catalog and **without `--write`**. Downloads and scratch files stay
 in temporary storage. Upstream stdout supplies the version and computed archive

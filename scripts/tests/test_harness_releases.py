@@ -5,9 +5,11 @@ import io
 import json
 from pathlib import Path
 import shutil
+import os
 import tarfile
 import tempfile
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -167,6 +169,63 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in request.call_args_list],
                          ["issues?state=all&per_page=100&page=1", "issues?state=all&per_page=100&page=2"])
 
+    def run_main(self, env):
+        argv = ["schedule-harness-releases.py", "--worker", str(self.worker), "--report", str(self.report)]
+        stderr = io.StringIO()
+        with patch.object(monitor.sys, "argv", argv), \
+                patch.object(monitor.subprocess, "check_output", return_value=REVISION + "\n"), \
+                patch.dict(os.environ, env, clear=True), \
+                patch.object(monitor.urllib.request, "urlopen") as urlopen, \
+                patch.object(monitor.subprocess, "run") as checker, \
+                contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            result = monitor.main()
+        return result, stderr.getvalue(), json.loads(self.report.read_text()), urlopen, checker
+
+    def test_missing_or_empty_credential_fails_before_any_request(self):
+        for env in ({}, {"GH_TOKEN": ""}, {"GH_TOKEN": "  \n"}):
+            result, stderr, report, urlopen, checker = self.run_main(env)
+            self.assertEqual(result, 2)
+            urlopen.assert_not_called()
+            checker.assert_not_called()
+            self.assertEqual(report["feeds"], [])
+            self.assertEqual(report["prerequisite"]["status"], "missing")
+            self.assertEqual(report["prerequisite"]["name"], "HARNESS_RELEASE_ISSUES_TOKEN")
+            self.assertIn("HARNESS_RELEASE_ISSUES_TOKEN", stderr)
+            self.assertEqual(len(self.tickets.issues), 0)
+
+    def test_issues_401_fails_before_feed_checks_without_leaking_credential(self):
+        value = "".join(["test", "-credential-value"])
+        error = urllib.error.HTTPError("https://api.github.com/x", 401, "Unauthorized", {}, None)
+        argv = ["schedule-harness-releases.py", "--worker", str(self.worker), "--report", str(self.report)]
+        stderr = io.StringIO()
+        with patch.object(monitor.sys, "argv", argv), \
+                patch.object(monitor.subprocess, "check_output", return_value=REVISION + "\n"), \
+                patch.dict(os.environ, {"GH_TOKEN": value}, clear=True), \
+                patch.object(monitor.urllib.request, "urlopen", side_effect=error) as urlopen, \
+                patch.object(monitor.subprocess, "run") as checker, \
+                contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            result = monitor.main()
+        report_text = self.report.read_text()
+        self.assertEqual(result, 2)
+        self.assertEqual(urlopen.call_count, 1)
+        checker.assert_not_called()
+        report = json.loads(report_text)
+        self.assertEqual(report["feeds"], [])
+        self.assertEqual(report["prerequisite"]["status"], "rejected")
+        self.assertEqual(report["prerequisite"]["http_status"], 401)
+        self.assertIn("HARNESS_RELEASE_ISSUES_TOKEN", stderr.getvalue())
+        for text in (report_text, stderr.getvalue()):
+            self.assertNotIn(value, text)
+            self.assertNotIn("Bearer", text)
+            self.assertNotIn("Authorization", text)
+
+    def test_non_401_issues_error_is_not_reported_as_credential_failure(self):
+        tickets = monitor.Tickets("".join(["test", "-value"]))
+        error = urllib.error.HTTPError("https://api.github.com/x", 500, "Server Error", {}, None)
+        with patch.object(monitor.urllib.request, "urlopen", side_effect=error):
+            with self.assertRaises(urllib.error.HTTPError):
+                tickets.request("issues")
+
     def test_schedule_pins_worker_and_publishes_status(self):
         workflow = (SCRIPTS.parent / ".github/workflows/harness-releases.yml").read_text()
         self.assertIn("cron: '17 8 * * *'", workflow)
@@ -174,6 +233,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("schedule-harness-releases.py --worker worker", workflow)
         self.assertIn("if: always()", workflow)
         self.assertIn("cancel-in-progress: false", workflow)
+        self.assertIn("secrets.HARNESS_RELEASE_ISSUES_TOKEN", workflow)
 
 
 if __name__ == "__main__":
