@@ -596,3 +596,81 @@ fn remove_definition_and_check_counts(store: &PostgresStorage, n: &str) {
         assert!(tx.execute(sql, &[&n]).is_err());
     }
 }
+
+#[cfg(feature = "scoped_playbooks")]
+#[test]
+fn opening_a_protected_namespace_reprojects_a_previously_unsupported_catalog() {
+    use aq_playbooks_runner::{Activation, Authority, Engine};
+    let n = namespace("catalog-project-upgrade");
+    let store = configured_store(true);
+    store.acquire(&n, "old").unwrap();
+    let mut state = State::default();
+    let scope = "project:11111111-1111-4111-8111-111111111111";
+    let mut content = artifact("policy").content;
+    content.source.header.scope = scope.into();
+    content.playbook.scope = scope.into();
+    let scoped = Artifact::seal(content).unwrap();
+    scoped.verify().unwrap();
+    let digest = scoped.digest.clone();
+    state.artifacts.insert(digest.clone(), scoped);
+    state.bindings.insert(
+        "policy".into(),
+        Activation {
+            artifact: digest.clone(),
+            authority: Authority {
+                actor: "operator".into(),
+                scope: scope.into(),
+                capabilities: BTreeSet::new(),
+            },
+            revision: 1,
+            controls: Default::default(),
+        },
+    );
+    store.compare_and_swap(&n, "old", 0, &state).unwrap();
+    // A legacy writer accepted this State, but could not project its scope.
+    // Recreate that protected commit with the normal writer and count guards.
+    {
+        let payload = store.encode(&n, 2, &state).unwrap();
+        let mut conn = store.connection().unwrap();
+        let mut tx = conn.client.transaction().unwrap();
+        tx.query_one(WRITE_MARKER_SQL, &[&n]).unwrap();
+        tx.execute(
+            "DELETE FROM aq_playbooks.catalog_rows WHERE namespace=$1",
+            &[&n],
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE aq_playbooks.namespaces SET revision=2, catalog_projected_revision=2,
+            catalog_metadata_revision=2, catalog_supported=false, catalog_definition_count=0,
+            catalog_activation_count=0, protection_nonce=$2, encrypted_snapshot=$3
+            WHERE namespace=$1",
+            &[&n, &payload.nonce, &payload.ciphertext],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    let query = CatalogQuery::first(CatalogKind::Activations, 1);
+    assert_eq!(
+        store.inspect_catalog(&n, "old", &query).unwrap_err(),
+        CatalogError::Unsupported
+    );
+    store.release(&n, "old").unwrap();
+    let engine = Engine::new(configured_store(true), &n, "current").unwrap();
+    let activations = engine.inspect_catalog(&query).unwrap();
+    assert_eq!(activations.stamp.metadata_revision, 3);
+    assert_eq!(activations.items.len(), 1);
+    assert_eq!(activations.items[0].key, activation_key("policy"));
+    let definitions = engine
+        .inspect_catalog(&CatalogQuery::first(CatalogKind::Definitions, 1))
+        .unwrap();
+    let CatalogRecord::Definition(d) = &definitions.items[0].record else {
+        panic!("definition")
+    };
+    assert_eq!(d.scope, scope);
+    assert_eq!(d.artifact, digest);
+    engine.release().unwrap();
+    let restarted = Engine::new(configured_store(true), &n, "again").unwrap();
+    let page = restarted.inspect_catalog(&query).unwrap();
+    assert_eq!(page.items, activations.items);
+    assert_eq!(page.stamp.metadata_revision, 3);
+}

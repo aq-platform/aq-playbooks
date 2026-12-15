@@ -22,4 +22,7 @@ export CARGO_INCREMENTAL=0
 cargo test -p aq-playbooks-postgres --features postgres-tests "$@"
 if [[ "$#" == 0 ]]; then
   cargo test -p aq-playbooks-cli --features postgres-tests --test admin_cli
+  # Exercise both the scope grammar and the protected catalog upgrade on CI.
+  cargo test --locked -p aq-playbooks-runner --features scoped_playbooks --test catalog_inspection
+  cargo test --locked -p aq-playbooks-postgres --features postgres-tests,scoped_playbooks --lib catalog_tests::
 fi
