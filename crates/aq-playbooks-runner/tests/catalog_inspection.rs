@@ -306,3 +306,28 @@ fn decimal_contexts_are_lossless_and_malformed_queries_are_closed() {
     value["private_query"] = json!(true);
     assert!(serde_json::from_value::<CatalogQuery>(value).is_err());
 }
+
+#[test]
+fn catalog_scope_validation_accepts_only_enabled_concrete_project_scopes() {
+    let value = artifact("policy", "project scope");
+    let mut state = State::default();
+    state.artifacts.insert(value.digest.clone(), value);
+    let mut item = project(&state).unwrap().into_values().next().unwrap();
+    for (scope, expected) in [
+        ("project", true),
+        (
+            "project:11111111-1111-4111-8111-111111111111",
+            cfg!(feature = "scoped_playbooks"),
+        ),
+        ("project:bad", false),
+        ("project:<uuid>", false),
+        ("project:11111111-1111-4111-8111-11111111111z", false),
+        ("domain:11111111-1111-4111-8111-111111111111", false),
+    ] {
+        let CatalogRecord::Definition(d) = &mut item.record else {
+            panic!("definition")
+        };
+        d.scope = scope.into();
+        assert_eq!(item.validate().is_ok(), expected, "{scope}");
+    }
+}
