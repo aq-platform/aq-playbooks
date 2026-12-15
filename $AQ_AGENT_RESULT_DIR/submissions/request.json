@@ -1,0 +1,1 @@
+{"schema_version":1,"conclusion":"Criterion 1: met - Evidence from root Cargo.toml: members=9, version=0.2.0, edition=2024, simulation crate=aq-playbooks-simulation (lines 3-10; lines 14-15)" }
