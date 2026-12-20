@@ -86,6 +86,12 @@ pub const CATALOG_2_13_REGISTRY: &str =
     include_str!("../../../contracts/aq-host-2.13.0/registry.json");
 pub const CATALOG_2_13_NOTES: &str = include_str!("../../../contracts/aq-host-2.13.0/notes.json");
 
+/// Catalog 2.14.0: 2.13.0 with `pull_request.rerun_checks` and the
+/// `check_runs` and `checks_log` facts of `work.read`.
+pub const CATALOG_2_14_REGISTRY: &str =
+    include_str!("../../../contracts/aq-host-2.14.0/registry.json");
+pub const CATALOG_2_14_NOTES: &str = include_str!("../../../contracts/aq-host-2.14.0/notes.json");
+
 /// Catalog 2.10.0 adds project UUID scope registrations.
 #[cfg(feature = "scoped_playbooks")]
 pub const CATALOG_2_10_REGISTRY: &str =
@@ -104,6 +110,7 @@ pub fn published_notes(kind: &str, name: &str, contract: &Value) -> Option<Value
         (CATALOG_2_6_REGISTRY, CATALOG_2_6_NOTES),
         (CATALOG_2_7_REGISTRY, CATALOG_2_7_NOTES),
         (CATALOG_2_13_REGISTRY, CATALOG_2_13_NOTES),
+        (CATALOG_2_14_REGISTRY, CATALOG_2_14_NOTES),
     ] {
         let registry: Registry =
             serde_json::from_str(registry).expect("the published catalog parses");

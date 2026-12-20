@@ -142,3 +142,14 @@ pub const MANIFEST_2_13_JSON: &str =
 pub fn catalog_v2_13() -> Registry {
     serde_json::from_str(REGISTRY_2_13_JSON).expect("published AQ host registry 2.13.0")
 }
+
+/// Host catalog 2.14.0: 2.13.0 with `pull_request.rerun_checks` and
+/// `work.read` 2.14.0 (`check_runs` and `checks_log`).
+pub const VERSION_2_14: &str = "2.14.0";
+pub const REGISTRY_2_14_JSON: &str =
+    include_str!("../../../contracts/aq-host-2.14.0/registry.json");
+pub const MANIFEST_2_14_JSON: &str =
+    include_str!("../../../contracts/aq-host-2.14.0/manifest.json");
+pub fn catalog_v2_14() -> Registry {
+    serde_json::from_str(REGISTRY_2_14_JSON).expect("published AQ host registry 2.14.0")
+}
