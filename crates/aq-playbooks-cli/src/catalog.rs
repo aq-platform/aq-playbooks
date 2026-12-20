@@ -128,3 +128,17 @@ pub const MANIFEST_2_10_JSON: &str =
 pub fn catalog_v2_10() -> Registry {
     serde_json::from_str(REGISTRY_2_10_JSON).expect("published AQ host registry 2.10.0")
 }
+
+/// Host catalog 2.13.0: the delivery lineage of 2.9.0 with the AQ server's
+/// `branch.renumber_migrations`, `work.read` 2.13.0 (the milestone fact and
+/// `stated_outcome`, `agent_turns`, `input_revision`,
+/// `attempt_input_revision`, `pending_question`), `work.return` 2.13.0
+/// (reason `new_input`) and `work.hold` 2.13.0 (any reason code).
+pub const VERSION_2_13: &str = "2.13.0";
+pub const REGISTRY_2_13_JSON: &str =
+    include_str!("../../../contracts/aq-host-2.13.0/registry.json");
+pub const MANIFEST_2_13_JSON: &str =
+    include_str!("../../../contracts/aq-host-2.13.0/manifest.json");
+pub fn catalog_v2_13() -> Registry {
+    serde_json::from_str(REGISTRY_2_13_JSON).expect("published AQ host registry 2.13.0")
+}

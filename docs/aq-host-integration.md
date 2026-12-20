@@ -490,3 +490,13 @@ lineage of 2.6.0 (`catalog_v2_7`). Only `work.read` changes (now 2.7.0): its
 of 512, so that a judgment sees the evidence the agent reported. Every other
 2.6.0 contract is byte-identical. A host serving 2.6.0 answers a 2.7.0
 `work.read` with the conclusion cut at 4096 bytes and a 2.6.0 one cut at 512.
+
+## AQ host catalog 2.13.0 (blocked is an answer)
+
+The [2.13.0 bundle](../contracts/aq-host-2.13.0/README.md) is the delivery
+lineage of 2.9.0 (`catalog_v2_13`), carrying the AQ server's
+`branch.renumber_migrations` (its delivery 2.10.0) and milestone fact. It
+changes `work.read` (stated outcome, agent turns, the task's input revision now
+and at the attempt's offer, a pending owner question), `work.return` (reason
+`new_input`) and `work.hold` (any reason code). The host announces a held
+result again when the facts it was held under change.

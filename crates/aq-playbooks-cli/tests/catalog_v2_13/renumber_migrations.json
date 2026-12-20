@@ -1,0 +1,214 @@
+{
+  "about": "branch.renumber_migrations 1.0.0 as the AQ server's delivery catalog 2.10.0 published it (aq-server vendor/aq-host-catalog-2.10.0, task e8fd200b). That catalog shares its number with this repository's scope catalog 2.10.0, so it was never published here; catalog 2.13.0 carries the command.",
+  "contract": {
+    "asynchronous": {
+      "completion": {
+        "properties": {
+          "outcome": {
+            "max_length": 128,
+            "type": "string",
+            "values": [
+              "conflict",
+              "not_mergeable",
+              "passed",
+              "published",
+              "refused"
+            ]
+          },
+          "output": {
+            "type": "union",
+            "variants": [
+              {
+                "properties": {
+                  "head": {
+                    "max_length": 128,
+                    "type": "string",
+                    "values": []
+                  }
+                },
+                "required": [
+                  "head"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {},
+                "required": [],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "reason": {
+                    "max_length": 128,
+                    "type": "string",
+                    "values": [
+                      "no_branch",
+                      "unknown_task",
+                      "unreachable"
+                    ]
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "reason": {
+                    "max_length": 128,
+                    "type": "string",
+                    "values": [
+                      "not_published",
+                      "unknown_task",
+                      "unreachable"
+                    ]
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "reason": {
+                    "max_length": 128,
+                    "type": "string",
+                    "values": [
+                      "head_changed",
+                      "unknown_task",
+                      "unreachable"
+                    ]
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "required": [
+          "outcome",
+          "output"
+        ],
+        "type": "object"
+      },
+      "completion_event": "aq.delivery.completed",
+      "correlation_field": "operation",
+      "reconciliation_command": "operation.get"
+    },
+    "cancellation": false,
+    "capabilities": [
+      "branch.renumber_migrations"
+    ],
+    "deadline_ms": 60000,
+    "effect": "mutation",
+    "input": {
+      "properties": {
+        "task": {
+          "max_length": 4096,
+          "type": "string",
+          "values": []
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "type": "object"
+    },
+    "max_payload_bytes": 65536,
+    "name": "branch.renumber_migrations",
+    "outcomes": {
+      "accepted": {
+        "properties": {
+          "handle": {
+            "max_length": 1024,
+            "type": "string",
+            "values": []
+          }
+        },
+        "required": [
+          "handle"
+        ],
+        "type": "object"
+      },
+      "conflict": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "not_mergeable": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "passed": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "published": {
+        "properties": {
+          "head": {
+            "max_length": 128,
+            "type": "string",
+            "values": []
+          }
+        },
+        "required": [
+          "head"
+        ],
+        "type": "object"
+      },
+      "refused": {
+        "properties": {
+          "reason": {
+            "max_length": 128,
+            "type": "string",
+            "values": [
+              "head_changed",
+              "no_branch",
+              "not_published",
+              "unknown_task",
+              "unreachable"
+            ]
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      }
+    },
+    "public_result_fields": [],
+    "recovery": "keyed_idempotent",
+    "scopes": [
+      "project"
+    ],
+    "sensitive_input_fields": [],
+    "sensitive_output_fields": [],
+    "version": "1.0.0"
+  },
+  "notes": {
+    "input": {
+      "task": "The task's id: the event's `task_id`."
+    },
+    "notes": [
+      "Use it when the result's pull request could not merge because another pull request took the same migration number on the default branch first: a merge or a check wait that answered `conflict`, or required checks that `failed` after the default branch moved. It is cheap to ask when the cause is not known: `passed` says there was nothing to renumber.",
+      "Only the repository's own tools run, as the default branch has them (`scripts/renumber-migrations.py` and `scripts/migration_catalog.py`); a result cannot change them. A repository without them answers `not_mergeable`.",
+      "A renumbering is not a return: it uses none of the task's repairs. After `published`, wait for the checks again (`pull_request.await_checks`) and merge with the same `expected_head_sha` as before, the result's `head`; the host accepts the renumbered head for it."
+    ],
+    "outcomes": {
+      "accepted": "The renumbering is queued; the edge binds `{handle}`. Join the handle under a key, accepting `published`, `passed`, `conflict` and `not_mergeable` when the document says what to do with each.",
+      "conflict": "The default branch does not merge into the task's branch: a real content conflict, which renumbering cannot resolve. Nothing was pushed. The document says what follows: usually `work.return` with `update_from_main` true and reason `merge_conflict`.",
+      "not_mergeable": "The default branch has no renumbering tool, the tool failed, or the migration catalog still fails after it. Nothing was pushed. The document says what follows: usually `work.return` with `update_from_main` true.",
+      "passed": "Nothing to renumber: the result's migrations already follow the default branch's newest, or it adds none. Nothing was pushed. A failure or conflict seen before has another cause: the document's usual path follows (for example `work.return` with reason `merge_conflict` or `checks_failed`).",
+      "published": "The default branch was merged into the task's branch on the forge, the migrations the result adds were renumbered after the default branch's newest, the migration catalog passes, and the forge branch points at `head`, a new commit. Nothing was returned to an agent. Wait for the checks again before merging.",
+      "refused": "Nothing was pushed. `not_published`: the forge has no branch for the task; `head_changed`: the forge branch is not at a head of this result; `no_branch`: the task has no result branch; `unknown_task`: no such task; `unreachable`: the forge did not answer or the renumbering did not finish."
+    },
+    "purpose": "Renumbers the migrations the task's result adds so that they follow the default branch's newest, on the task's branch `aq/<task-id>` on the forge: merges the default branch into it, runs the default branch's `scripts/renumber-migrations.py` and `scripts/migration_catalog.py`, commits and pushes under the branch's lease. It answers later, on `aq.delivery.completed`."
+  }
+}
