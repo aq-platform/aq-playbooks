@@ -500,3 +500,15 @@ changes `work.read` (stated outcome, agent turns, the task's input revision now
 and at the attempt's offer, a pending owner question), `work.return` (reason
 `new_input`) and `work.hold` (any reason code). The host announces a held
 result again when the facts it was held under change.
+
+## AQ host catalog 2.14.0 (failed checks)
+
+The [2.14.0 bundle](../contracts/aq-host-2.14.0/README.md) is 2.13.0
+(`catalog_v2_14`) with `pull_request.rerun_checks`, a synchronous command that
+reruns the failed workflow runs of the pull request's head once per call.
+`work.read` (now 2.14.0) adds the task's `check_runs`, to compare with the
+project's `max_check_runs`, and `checks_log`, an excerpt of the failed jobs'
+logs. Every event and every other contract, `pull_request.await_checks`
+included, is byte-identical. In a run started by a task agent,
+`branch.publish` and `pull_request.open` act only on that task and open a
+draft pull request.
