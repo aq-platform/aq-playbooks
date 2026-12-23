@@ -9,78 +9,85 @@ Codex GitHub releases, Claude Code and OpenCode platform npm packages. Antigravi
 has no qualified public feed and always appears as unavailable until one is
 qualified in the worker catalog and the checkout pin is updated.
 
-Configure the repository Actions secret `HARNESS_RELEASE_ISSUES_TOKEN` with a
-fine-grained GitHub token scoped to **aq-platform/aq-worker**, Issues read/write
-and metadata read. The default Actions token cannot create issues across
-repositories. The workflow itself has only Contents read permission. No secret
-is needed for offline tests. Missing authorization fails the job; it must never
-be interpreted as evidence that pins are current.
+The job needs only `contents: read`. It uses no secret and calls no GitHub Issues
+API; the former `HARNESS_RELEASE_ISSUES_TOKEN` secret is no longer used and can
+be deleted from the repository Actions secrets. Bump requests are AQ tickets in
+the aq-worker project, filed by an AQ supervisor from the job's report.
 
-## Credential failures and recovery
+## Flow
 
-The wrapper checks the Issues credential before it reads feeds or files tickets:
+1. `scripts/schedule-harness-releases.py` invokes the worker checker once per
+   catalog harness with a temporary single-entry catalog and **without
+   `--write`**. Downloads and scratch files stay in temporary storage. Upstream
+   stdout supplies the version and computed archive and executable pins; the
+   archive member comes from the same catalog entry. The checker rejects GitHub
+   prereleases/drafts and selects the npm `latest` stable tag. Failures are
+   isolated per feed.
+2. For each harness with a new stable release the script adds a **ticket
+   proposal** to the JSON report and marks the feed `ticket_proposed`. A proposal
+   has `title`, `body` (release source, archive, complete pasteable pins, runbook),
+   `acceptance_checks`, `dedupe_label` (`harness-cli-bump:<harness>:<version>`)
+   and `worker_revision`.
+3. The report is written to the job summary and uploaded as the workflow
+   artifact `harness-release-proposals` (`harness-releases.json`).
 
-- Secret missing or empty (`GH_TOKEN` blank): exit code 2 with no request sent
-  to GitHub. The log shows `::error ... HARNESS_RELEASE_ISSUES_TOKEN is missing
-  or empty`.
-- Issues API HTTP 401 on the first lookup: exit code 2 before any feed check or
-  ticket creation. The log and summary report `prerequisite.status: "rejected"`
-  with `http_status: 401` (token revoked, expired, wrong owner, or not granted
-  access to aq-worker).
-- Other Issues HTTP errors (403, 5xx, network) keep their genuine failure
-  status and are not reported as credential problems.
+Feed statuses: `current`, `ticket_proposed`, `unavailable` (no stable feed
+qualified, never up to date) and `failed`. A new release is not a failure: the job
+exits 0 when all feeds are healthy, however many proposals it produced. Only a
+feed or checker failure (`failed`) makes the job exit nonzero. A proposal is
+repeated by every run until the worker pin is bumped, so the supervisor dedupes.
 
-The job summary then contains `"feeds": []` and a `prerequisite` object naming
-`HARNESS_RELEASE_ISSUES_TOKEN`. Messages never contain the token or the
-Authorization header.
+## Supervisor filing procedure
 
-Owner/operator recovery (credential provisioning is owned by the operator, not
-this repository):
+Run after a workflow run that proposed tickets (or when a run's summary shows
+`ticket_proposed`):
 
-1. Reissue or fix the existing repository Actions secret
-   `HARNESS_RELEASE_ISSUES_TOKEN`: fine-grained token, resource owner
-   aq-platform, repository **aq-platform/aq-worker** only, permissions Issues
-   read/write and Metadata read, no Contents write.
-2. Record the exact current `main` SHA (`git rev-parse origin/main`).
-3. Run **Harness release checks** via workflow dispatch on `main` and confirm the
-   run's `Workflow revision` summary line equals that SHA.
-4. Recovery evidence: that SHA, the successful run URL, and the feed summary
-   (every feed `current`, `ticket_exists`, `ticket_created` or the expected
-   `unavailable` for Antigravity, with no `prerequisite` object).
+1. Download the `harness-release-proposals` artifact from the run.
+2. Read the current aq-worker project revision (the project's `revision` from
+   the AQ project read); it is passed as `expected_project_revision`.
+3. Print the AQ params (offline, no credential, nothing is sent), replacing
+   `<REVISION>` with that decimal revision string:
 
-The failing live run was 49180878626 on main
-e8b8241f85b75f96251db3a7e8ed68ff84cf15a9 (HTTP 401 at the first Issues lookup);
-restoration and the live rerun are tracked separately under owner decision
-b7c41e2a rev 1.
+   ```sh
+   python3 -B scripts/file-harness-release-tasks.py harness-releases.json --project-revision <REVISION>
+   ```
 
-The wrapper invokes the worker checker once per catalog harness with a temporary
-single-entry catalog and **without `--write`**. Downloads and scratch files stay
-in temporary storage. Upstream stdout supplies the version and computed archive
-and executable pins; the archive member comes from the same catalog entry.
-The checker rejects GitHub prereleases/drafts and selects the npm `latest`
-stable tag. Failures are isolated per feed. The job summary retains each feed's
-status (`current`, `ticket_created`, `ticket_exists`, `unavailable`, `failed`),
-worker revision and ticket URLs. A failed feed or issue operation makes the job
-fail. Unavailable means no stable feed qualified, never up to date. Inspect failed
-scheduled runs and the summary when operating this monitor.
+   `--project-revision` is required and must match `^[1-9][0-9]{0,18}$`;
+   otherwise the script exits nonzero. Add `--draft` to emit `task_state`
+   `"draft"` instead of the default `"active"`.
 
-Bump tasks are GitHub issue tickets in aq-worker. Their body carries a stable
-`harness-cli-bump:<harness>:<version>` marker, complete pasteable pins, release
-source, worker revision and revision-pinned
-[`docs/operations/harness-cli-update.md`](https://github.com/aq-platform/aq-worker/blob/3f06b424743bb89838a676092e48511c69634862/docs/operations/harness-cli-update.md).
-All issue pages and states (including closed tickets) are checked before
-creation. Actions concurrency serializes scheduled and manual invocations.
-Run this workflow as the single ticket producer; preserve markers when editing
-issues. A request with an uncertain creation outcome fails; the next run reads
-issues again before creating anything. There is no automatic create retry.
+   For each proposal this prints one `task.create` params object for the
+   aq-worker project (`project_id` `247ad3c0-d889-5a0c-9f00-7c5e72b157af`) with
+   `title`, `body`, `acceptance_criteria`, `labels: ["harness-cli-bump:NAME:VERSION"]`,
+   `task_state`, `expected_project_revision` and a stable `operation_id` derived
+   from the label. Only fields of the `task.create` schema are emitted.
+4. **Dedupe rule:** for each object run `task.list` in the aq-worker project
+   filtered by its label. If any task carries that label, open **or closed**
+   (finished or cancelled), do not file another: completing a bump does not
+   permit a second task while the scheduled checkout still has the old pin. Only
+   when no task has the label, run `task.create` with the printed params.
+5. If `task.create` is refused or its outcome is uncertain, retry with the same
+   `operation_id`; never with a new one. If it is refused for a stale
+   project revision, re-read the revision (step 2), rerun the script (step 3) and
+   repeat the dedupe check (step 4). Preserve the label when editing tasks.
+
+The filing script exits 1 with an error on a report that is malformed or has a
+proposal whose label disagrees with its harness/version.
+
+## What a bump task requires
 
 The ticket requires worker catalog/runtime/native CLI/protocol tests in both
 feature modes, sandbox and companion helper verification, aq-server vendoring
-and catalog/routing checks, and the operator rollout/rollback procedure. The
-monitor neither updates catalog pins nor deploys. As worker pins change, advance
-the scheduled checkout revision so the baseline reflects qualified releases.
+and catalog/routing checks, and the operator rollout/rollback procedure, with the
+revision-pinned
+[`docs/operations/harness-cli-update.md`](https://github.com/aq-platform/aq-worker/blob/3f06b424743bb89838a676092e48511c69634862/docs/operations/harness-cli-update.md).
+The monitor neither updates catalog pins nor deploys. As worker pins change,
+advance the scheduled checkout revision so the baseline reflects qualified
+releases.
 
-Run focused offline checks:
+Inspect failed scheduled runs and the summary when operating this monitor.
+
+## Offline checks
 
 ```sh
 python3 -B -m unittest discover -s scripts/tests -p test_harness_releases.py -v
@@ -90,6 +97,7 @@ The checker fixture is a byte-for-byte snapshot of the upstream checker at the
 scheduled revision; the listing fixture is reduced from that revision's
 `scripts/tests/fixtures/harness-releases.json`. Tests replace only download URLs
 with temporary local tarballs, execute the real checker CLI, verify stable
-selection and pin hashes/size/member, repeated-run deduplication, pagination,
-current versions, and visible feed/ticket failures. When advancing the worker
-revision, refresh these fixtures from that revision and rerun the tests.
+selection and pin hashes/size/member, proposal contents, current versions, feed
+failures, and the filing script's output. No test uses the network. When
+advancing the worker revision, refresh these fixtures from that revision and
+rerun the tests.

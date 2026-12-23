@@ -1,92 +1,52 @@
 #!/usr/bin/env python3
-"""Run the pinned worker checker, then ensure one GitHub bump ticket per release."""
+"""Run the pinned worker checker and emit one ticket proposal per new stable release.
+
+No network access besides the checker's public feeds and no credential: the
+report is filed as AQ tasks by a supervisor (scripts/file-harness-release-tasks.py).
+"""
 
 import argparse
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import urllib.error
-import urllib.request
 
 WORKER_REPOSITORY = "aq-platform/aq-worker"
-SECRET_NAME = "HARNESS_RELEASE_ISSUES_TOKEN"
-REQUIRED_ACCESS = f"fine-grained token for {WORKER_REPOSITORY} with Issues read/write and metadata read"
+
+ACCEPTANCE_CHECKS = [
+    "Follow the linked `docs/operations/harness-cli-update.md` in full.",
+    "Run `cargo test -p aq-harness-catalog --locked --lib`.",
+    "Run `cargo test -p aq-worker --locked --no-default-features --test runtime_bundle --test native_cli` "
+    "and repeat with `--features provider_records`.",
+    "Run `cargo test -p aq-node-service --locked --features provider_records --lib harness_bundles` "
+    "and `cargo test -p aq-protocol --locked --lib`.",
+    "Run `python3 -B -m unittest discover -s scripts/tests -p test_harness_tools.py -v` "
+    "and `python3 -B -m unittest discover -s scripts/tests -p test_package_sandbox.py -v`.",
+    "Verify CLI `--version`/`--help`, mapper flags, sandbox packaging and matching "
+    "companion helper hashes/sizes; regenerate recipe digests/publications as required.",
+    "Vendor the matching harness catalog and sandbox admission into aq-server; "
+    "refresh Definitions and run server catalog/routing checks.",
+    "Require operator rollout of matching server/worker and immutable sandbox/helper "
+    "bundles, fresh worker-launched session verification and retained rollback assets.",
+]
 
 
-class IssuesCredentialError(Exception):
-    """The Issues credential is missing or rejected. Never carries credential values."""
-
-    def __init__(self, status, http_status=None):
-        self.status = status
-        self.http_status = http_status
-        if status == "missing":
-            detail = f"Actions secret {SECRET_NAME} is missing or empty"
-        else:
-            detail = f"GitHub Issues API returned HTTP {http_status}: {SECRET_NAME} is invalid, expired or lacks access"
-        self.detail = f"{detail}. Required: {REQUIRED_ACCESS}. See docs/operations/harness-release-monitoring.md"
-        super().__init__(self.detail)
-
-    def as_record(self):
-        record = {"name": SECRET_NAME, "status": self.status, "detail": self.detail}
-        if self.http_status is not None:
-            record["http_status"] = self.http_status
-        return record
-
-
-class Tickets:
-    def __init__(self, token):
-        self.token = token
-
-    def request(self, path, body=None):
-        request = urllib.request.Request(
-            f"https://api.github.com/repos/{WORKER_REPOSITORY}/{path}",
-            data=json.dumps(body).encode() if body is not None else None,
-            headers={"Authorization": f"Bearer {self.token}",
-                     "Accept": "application/vnd.github+json",
-                     "Content-Type": "application/json"},
-        )
-        try:
-            with urllib.request.urlopen(request) as response:
-                return json.load(response)
-        except urllib.error.HTTPError as error:
-            if error.code == 401:
-                # Do not chain: the request object carries the Authorization header.
-                raise IssuesCredentialError("rejected", 401) from None
-            raise
-
-    def markers(self):
-        # Include closed issues and every page: completing a bump does not permit
-        # a second task while the scheduled checkout still has the old pin.
-        bodies = []
-        page = 1
-        while True:
-            issues = self.request(f"issues?state=all&per_page=100&page={page}")
-            bodies.extend(issue.get("body") or "" for issue in issues
-                          if "pull_request" not in issue)
-            if len(issues) < 100:
-                return "\n".join(bodies)
-            page += 1
-
-    def create(self, title, body):
-        return self.request("issues", {"title": title, "body": body})
-
-
-def ticket(harness, update, revision):
+def proposal(harness, update, revision):
+    """Ticket proposal for one new release; the label is the dedupe key."""
     name = harness["name"]
     version = update["cli_version"]
     root = f"https://github.com/{WORKER_REPOSITORY}"
     runbook = f"{root}/blob/{revision}/docs/operations/harness-cli-update.md"
-    marker = f"<!-- harness-cli-bump:{name}:{version} -->"
+    label = f"harness-cli-bump:{name}:{version}"
     pins = dict(update, bundle=dict(update["bundle"], member=harness["bundle"]["member"]))
-    body = f"""{marker}
-Harness: `{name}`; pinned `{harness['cli_version']}` → stable `{version}`.
+    checks = "\n".join(f"- {item}" for item in ACCEPTANCE_CHECKS)
+    body = f"""Harness: `{name}`; pinned `{harness['cli_version']}` → stable `{version}`.
 Release source: {harness['release_feed']['url']}
 Release archive: {pins['bundle']['url']}
 Worker revision: {root}/commit/{revision}
 Runbook: {runbook}
+Dedupe label: `{label}`
 
 Paste these checker-computed fields into the existing harness catalog entry,
 preserving platform, version-free IDs and other catalog metadata:
@@ -96,33 +56,29 @@ preserving platform, version-free IDs and other catalog metadata:
 ```
 
 Required acceptance checks (retain evidence in the bump task):
-- Follow the linked `docs/operations/harness-cli-update.md` in full.
-- Run `cargo test -p aq-harness-catalog --locked --lib`.
-- Run `cargo test -p aq-worker --locked --no-default-features --test runtime_bundle --test native_cli`
-  and repeat with `--features provider_records`.
-- Run `cargo test -p aq-node-service --locked --features provider_records --lib harness_bundles`
-  and `cargo test -p aq-protocol --locked --lib`.
-- Run `python3 -B -m unittest discover -s scripts/tests -p test_harness_tools.py -v`
-  and `python3 -B -m unittest discover -s scripts/tests -p test_package_sandbox.py -v`.
-- Verify CLI `--version`/`--help`, mapper flags, sandbox packaging and matching
-  companion helper hashes/sizes; regenerate recipe digests/publications as required.
-- Vendor the matching harness catalog and sandbox admission into aq-server;
-  refresh Definitions and run server catalog/routing checks.
-- Require operator rollout of matching server/worker and immutable sandbox/helper
-  bundles, fresh worker-launched session verification and retained rollback assets.
+{checks}
 
 This ticket authorizes review of a proposed bump. Monitoring does not edit pins
 or deploy. Keep build output under `/tmp`.
 """
-    return marker, f"Bump {name} CLI {harness['cli_version']} to {version}", body
+    return {
+        "harness": name,
+        "version": version,
+        "pinned_version": harness["cli_version"],
+        "title": f"Bump {name} CLI {harness['cli_version']} to {version}",
+        "body": body,
+        "acceptance_checks": list(ACCEPTANCE_CHECKS),
+        "dedupe_label": label,
+        "worker_revision": revision,
+    }
 
 
-def check(worker, revision, tickets, report):
+def check(worker, revision, report):
     catalog_path = worker / "crates/aq-harness-catalog/harness-catalog.json"
     catalog = json.loads(catalog_path.read_text())
-    known = tickets.markers()
     failed = False
     records = []
+    proposals = []
     for harness in catalog["harnesses"]:
         name = harness["name"]
         record = {"harness": name, "pinned": harness["cli_version"]}
@@ -153,13 +109,9 @@ def check(worker, revision, tickets, report):
                     for field in ("url", "archive_sha256", "binary_sha256", "installed_size_bytes"):
                         if field not in update["bundle"]:
                             raise ValueError(f"checker omitted {field}")
-                    marker, title, body = ticket(harness, update, revision)
-                    if marker in known:
-                        record["status"] = "ticket_exists"
-                    else:
-                        created = tickets.create(title, body)
-                        record.update(status="ticket_created", ticket=created["html_url"])
-                        known += "\n" + marker
+                    item = proposal(harness, update, revision)
+                    proposals.append(item)
+                    record.update(status="ticket_proposed", dedupe_label=item["dedupe_label"])
         except (ValueError, KeyError, IndexError, OSError, subprocess.CalledProcessError) as error:
             failed = True
             record.update(status="failed", reason=str(error))
@@ -167,16 +119,10 @@ def check(worker, revision, tickets, report):
                 record["checker_stderr"] = error.stderr
         records.append(record)
         print(json.dumps(record), flush=True)
-    report.write_text(json.dumps({"worker_revision": revision, "feeds": records}, indent=2) + "\n")
-    return 1 if failed else 0
-
-
-def credential_failure(error, revision, report):
-    """Stop before feeds/tickets and leave a summary naming the prerequisite."""
-    print(f"::error title=Release monitoring prerequisite failed::{error.detail}", file=sys.stderr, flush=True)
     report.write_text(json.dumps(
-        {"worker_revision": revision, "feeds": [], "prerequisite": error.as_record()}, indent=2) + "\n")
-    return 2
+        {"worker_revision": revision, "feeds": records, "proposals": proposals}, indent=2) + "\n")
+    # New releases are not failures; only feed/checker failures are.
+    return 1 if failed else 0
 
 
 def main():
@@ -186,13 +132,7 @@ def main():
     args = parser.parse_args()
     revision = subprocess.check_output(
         ["git", "-C", str(args.worker), "rev-parse", "HEAD"], text=True).strip()
-    token = os.environ.get("GH_TOKEN", "").strip()
-    if not token:
-        return credential_failure(IssuesCredentialError("missing"), revision, args.report)
-    try:
-        return check(args.worker.resolve(), revision, Tickets(token), args.report)
-    except IssuesCredentialError as error:
-        return credential_failure(error, revision, args.report)
+    return check(args.worker.resolve(), revision, args.report)
 
 
 if __name__ == "__main__":
