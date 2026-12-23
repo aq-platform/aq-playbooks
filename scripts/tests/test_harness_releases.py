@@ -191,20 +191,55 @@ class FilingTests(unittest.TestCase):
         return path
 
     def test_params_are_task_create_ready_with_dedupe_label(self):
-        params = filing.task_params(self.proposal())
+        params = filing.task_params(self.proposal(), "7")
         self.assertEqual(params["project_id"], "247ad3c0-d889-5a0c-9f00-7c5e72b157af")
         self.assertEqual(params["labels"], ["harness-cli-bump:codex:1.2.3"])
         self.assertEqual(params["title"], "Bump codex")
         self.assertEqual(params["acceptance_criteria"], "- check one\n- check two")
-        self.assertEqual(params["operation_id"], filing.task_params(self.proposal())["operation_id"])
-        self.assertNotEqual(params["operation_id"], filing.task_params(self.proposal(version="1.2.4"))["operation_id"])
+        self.assertEqual(params["operation_id"], filing.task_params(self.proposal(), "7")["operation_id"])
+        self.assertNotEqual(params["operation_id"], filing.task_params(self.proposal(version="1.2.4"), "7")["operation_id"])
         json.dumps(params)
+
+    def test_schema_fields_state_and_revision(self):
+        allowed = {"project_id", "operation_id", "title", "body", "acceptance_criteria", "labels",
+                   "task_state", "expected_project_revision", "story_points", "intelligence_hint", "priority"}
+        required = {"expected_project_revision", "title", "body", "acceptance_criteria", "labels", "task_state"}
+        params = filing.task_params(self.proposal(), "123456789")
+        self.assertEqual(params["task_state"], "active")
+        self.assertEqual(params["expected_project_revision"], "123456789")
+        self.assertTrue(required <= set(params) <= allowed)
+        self.assertEqual(filing.task_params(self.proposal(), "7", "draft")["task_state"], "draft")
+
+    def test_draft_flag_and_revision_argument(self):
+        path = self.write({"proposals": [self.proposal()]})
+        for extra, state in (([], "active"), (["--draft"], "draft")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(filing.main([str(path), "--project-revision", "42"] + extra), 0)
+            obj = json.loads(out.getvalue())
+            self.assertEqual((obj["task_state"], obj["expected_project_revision"]), (state, "42"))
+
+    def test_missing_or_invalid_revision_exits_nonzero(self):
+        path = str(self.write({"proposals": [self.proposal()]}))
+        for argv in ([path], [path, "--project-revision", "0"], [path, "--project-revision", "07"],
+                     [path, "--project-revision", "-1"], [path, "--project-revision", "abc"],
+                     [path, "--project-revision", "1" * 20], [path, "--project-revision", ""]):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    code = filing.main(argv)
+                except SystemExit as error:
+                    code = error.code
+            self.assertNotEqual(code, 0, argv)
+            self.assertEqual(out.getvalue(), "")
+        with self.assertRaises(ValueError):
+            filing.task_params(self.proposal(), 7)
 
     def test_main_prints_one_object_per_proposal(self):
         path = self.write({"proposals": [self.proposal(), self.proposal("claude", "2.0.0")]})
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(filing.main([str(path)]), 0)
+            self.assertEqual(filing.main([str(path), "--project-revision", "7"]), 0)
         decoder, text, found = json.JSONDecoder(), out.getvalue(), []
         while text.strip():
             obj, end = decoder.raw_decode(text.lstrip())
@@ -216,7 +251,7 @@ class FilingTests(unittest.TestCase):
     def test_no_proposals_prints_nothing(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(filing.main([str(self.write({"proposals": []}))]), 0)
+            self.assertEqual(filing.main([str(self.write({"proposals": []})), "--project-revision", "7"]), 0)
         self.assertEqual(out.getvalue(), "")
 
     def test_invalid_reports_fail(self):
@@ -224,14 +259,14 @@ class FilingTests(unittest.TestCase):
         bad["dedupe_label"] = "harness-cli-bump:codex:9.9.9"
         for data in ({"feeds": []}, {"proposals": [bad]}, {"proposals": [dict(self.proposal(), acceptance_checks=[])]}):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(filing.main([str(self.write(data))]), 1)
+                self.assertEqual(filing.main([str(self.write(data)), "--project-revision", "7"]), 1)
 
     def test_filing_script_roundtrips_real_proposal_without_credential(self):
         with patch.dict(os.environ, {}, clear=True):
             params = filing.task_params(monitor.proposal(
                 {"name": "codex", "cli_version": "0.0.1", "bundle": {"member": "m"},
                  "release_feed": {"url": "https://example.invalid/feed"}},
-                {"cli_version": "0.2.0", "bundle": {"url": "https://example.invalid/a.tgz"}}, REVISION))
+                {"cli_version": "0.2.0", "bundle": {"url": "https://example.invalid/a.tgz"}}, REVISION), "7")
         self.assertEqual(params["labels"], ["harness-cli-bump:codex:0.2.0"])
         self.assertIn("harness-cli-bump:codex:0.2.0", params["body"])
 

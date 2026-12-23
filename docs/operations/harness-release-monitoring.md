@@ -43,23 +43,33 @@ Run after a workflow run that proposed tickets (or when a run's summary shows
 `ticket_proposed`):
 
 1. Download the `harness-release-proposals` artifact from the run.
-2. Print the AQ params (offline, no credential, nothing is sent):
+2. Read the current aq-worker project revision (the project's `revision` from
+   the AQ project read); it is passed as `expected_project_revision`.
+3. Print the AQ params (offline, no credential, nothing is sent), replacing
+   `<REVISION>` with that decimal revision string:
 
    ```sh
-   python3 -B scripts/file-harness-release-tasks.py harness-releases.json
+   python3 -B scripts/file-harness-release-tasks.py harness-releases.json --project-revision <REVISION>
    ```
+
+   `--project-revision` is required and must match `^[1-9][0-9]{0,18}$`;
+   otherwise the script exits nonzero. Add `--draft` to emit `task_state`
+   `"draft"` instead of the default `"active"`.
 
    For each proposal this prints one `task.create` params object for the
    aq-worker project (`project_id` `247ad3c0-d889-5a0c-9f00-7c5e72b157af`) with
-   `title`, `body`, `acceptance_criteria`, `labels: ["harness-cli-bump:NAME:VERSION"]`
-   and a stable `operation_id` derived from the label.
-3. **Dedupe rule:** for each object run `task.list` in the aq-worker project
+   `title`, `body`, `acceptance_criteria`, `labels: ["harness-cli-bump:NAME:VERSION"]`,
+   `task_state`, `expected_project_revision` and a stable `operation_id` derived
+   from the label. Only fields of the `task.create` schema are emitted.
+4. **Dedupe rule:** for each object run `task.list` in the aq-worker project
    filtered by its label. If any task carries that label, open **or closed**
    (finished or cancelled), do not file another: completing a bump does not
    permit a second task while the scheduled checkout still has the old pin. Only
    when no task has the label, run `task.create` with the printed params.
-4. If `task.create` is refused or its outcome is uncertain, retry with the same
-   `operation_id`; never with a new one. Preserve the label when editing tasks.
+5. If `task.create` is refused or its outcome is uncertain, retry with the same
+   `operation_id`; never with a new one. If it is refused for a stale
+   project revision, re-read the revision (step 2), rerun the script (step 3) and
+   repeat the dedupe check (step 4). Preserve the label when editing tasks.
 
 The filing script exits 1 with an error on a report that is malformed or has a
 proposal whose label disagrees with its harness/version.

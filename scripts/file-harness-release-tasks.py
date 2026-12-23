@@ -9,6 +9,7 @@ supervisor checks `task.list` for each dedupe label (open or closed) and runs
 import argparse
 import json
 from pathlib import Path
+import re
 import sys
 import uuid
 
@@ -18,7 +19,21 @@ LABEL_PREFIX = "harness-cli-bump:"
 OPERATION_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "aq-platform/aq-platform harness-release-tasks")
 
 
-def task_params(proposal):
+REVISION_PATTERN = re.compile(r"^[1-9][0-9]{0,18}$")
+TASK_STATES = ("active", "draft")
+
+
+def revision_arg(value):
+    if not REVISION_PATTERN.fullmatch(value):
+        raise argparse.ArgumentTypeError(f"{value!r} is not a decimal revision string (^[1-9][0-9]{{0,18}}$)")
+    return value
+
+
+def task_params(proposal, project_revision, task_state="active"):
+    if not isinstance(project_revision, str) or not REVISION_PATTERN.fullmatch(project_revision):
+        raise ValueError(f"invalid project revision {project_revision!r}")
+    if task_state not in TASK_STATES:
+        raise ValueError(f"invalid task_state {task_state!r}")
     label = proposal["dedupe_label"]
     expected = f"{LABEL_PREFIX}{proposal['harness']}:{proposal['version']}"
     if label != expected:
@@ -36,23 +51,28 @@ def task_params(proposal):
         "body": proposal["body"],
         "acceptance_criteria": "\n".join(f"- {item}" for item in checks),
         "labels": [label],
+        "task_state": task_state,
+        "expected_project_revision": project_revision,
     }
 
 
-def load(report):
+def load(report, project_revision, task_state="active"):
     data = json.loads(Path(report).read_text())
     proposals = data.get("proposals")
     if not isinstance(proposals, list):
         raise ValueError("report has no proposals list (was it produced by schedule-harness-releases.py?)")
-    return [task_params(item) for item in proposals]
+    return [task_params(item, project_revision, task_state) for item in proposals]
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path, help="harness-releases.json from the workflow artifact")
+    parser.add_argument("--project-revision", required=True, type=revision_arg,
+                        help="current aq-worker project revision (decimal string), sent as expected_project_revision")
+    parser.add_argument("--draft", action="store_true", help='emit task_state "draft" instead of "active"')
     args = parser.parse_args(argv)
     try:
-        tasks = load(args.report)
+        tasks = load(args.report, args.project_revision, "draft" if args.draft else "active")
     except (OSError, ValueError, KeyError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
