@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 
-# Serialize listing + creation, including manual runs. Never cancel a create.
+# Serialize runs, including manual ones. The job only reads and reports.
 concurrency:
   group: harness-release-tickets
   cancel-in-progress: false
@@ -26,10 +26,7 @@ jobs:
           ref: 3f06b424743bb89838a676092e48511c69634862
           path: worker
           persist-credentials: false
-      - name: Check feeds and file bump tickets
-        env:
-          # Fine-grained token: aq-worker Issues read/write; no Contents write.
-          GH_TOKEN: ${{ secrets.HARNESS_RELEASE_ISSUES_TOKEN }}
+      - name: Check feeds and propose bump tickets
         run: python3 -B scripts/schedule-harness-releases.py --worker worker --report "$RUNNER_TEMP/harness-releases.json"
       - name: Publish feed status
         if: always()
@@ -40,5 +37,12 @@ jobs:
             cat "$RUNNER_TEMP/harness-releases.json" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           else
-            echo 'Release monitoring failed before feed results were available. See job logs. If the secret HARNESS_RELEASE_ISSUES_TOKEN is missing or rejected, the report names that prerequisite.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Release monitoring failed before feed results were available. See job logs.' >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Upload ticket proposals
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: harness-release-proposals
+          path: ${{ runner.temp }}/harness-releases.json
+          if-no-files-found: warn

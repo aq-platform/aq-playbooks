@@ -5,11 +5,10 @@ import io
 import json
 from pathlib import Path
 import shutil
-import os
 import tarfile
+import os
 import tempfile
 import unittest
-import urllib.error
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -17,19 +16,10 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SPEC = importlib.util.spec_from_file_location("monitor", SCRIPTS / "schedule-harness-releases.py")
 monitor = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(monitor)
+FILING = importlib.util.spec_from_file_location("filing", SCRIPTS / "file-harness-release-tasks.py")
+filing = importlib.util.module_from_spec(FILING)
+FILING.loader.exec_module(filing)
 REVISION = "3f06b424743bb89838a676092e48511c69634862"
-
-
-class FakeTickets:
-    def __init__(self):
-        self.issues = []
-
-    def markers(self):
-        return "\n".join(body for title, body in self.issues)
-
-    def create(self, title, body):
-        self.issues.append((title, body))
-        return {"html_url": f"https://github.com/aq-platform/aq-worker/issues/{len(self.issues)}"}
 
 
 class ReleaseTests(unittest.TestCase):
@@ -83,14 +73,14 @@ class ReleaseTests(unittest.TestCase):
             self.harnesses.append(dict(name=name, cli_version="0.0.1", bundle={"member": member}, release_feed=feed))
         self.harnesses.append(dict(name="antigravity", cli_version="1.5.25", bundle={"member": "antigravity"}))
         self.save_catalog()
-        self.tickets = FakeTickets()
 
     def save_catalog(self):
         self.catalog_path.write_text(json.dumps({"harnesses": self.harnesses}))
 
     def run_check(self):
         with contextlib.redirect_stdout(io.StringIO()):
-            result = monitor.check(self.worker, REVISION, self.tickets, self.report)
+            result = monitor.check(self.worker, REVISION, self.report)
+        self.proposals = json.loads(self.report.read_text())["proposals"]
         return result, json.loads(self.report.read_text())["feeds"]
 
     def test_recorded_stable_selection_complete_pins_and_repeat_deduplication(self):
@@ -105,8 +95,13 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn("--catalog", call.args[0])
         self.assertEqual([feed.get("latest") for feed in feeds], ["0.177.3", "2.1.346", "1.19.6", None])
         self.assertEqual(feeds[-1]["status"], "unavailable")
-        self.assertEqual(len(self.tickets.issues), 3)
-        for (title, body), harness in zip(self.tickets.issues, self.harnesses):
+        self.assertEqual([feed["status"] for feed in feeds[:3]], ["ticket_proposed"] * 3)
+        self.assertEqual(len(self.proposals), 3)
+        for proposal, harness in zip(self.proposals, self.harnesses):
+            title, body = proposal["title"], proposal["body"]
+            self.assertEqual(proposal["dedupe_label"], f"harness-cli-bump:{harness['name']}:{proposal['version']}")
+            self.assertEqual(proposal["worker_revision"], REVISION)
+            self.assertTrue(proposal["acceptance_checks"])
             pins = json.loads(body.split("```json\n")[1].split("\n```")[0])
             self.assertEqual(pins["bundle"], self.expected[harness["name"]])
             self.assertIn("0.0.1", title)
@@ -117,8 +112,7 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn(required, body)
         result, feeds = self.run_check()
         self.assertEqual(result, 0)
-        self.assertEqual([feed["status"] for feed in feeds[:3]], ["ticket_exists"] * 3)
-        self.assertEqual(len(self.tickets.issues), 3)
+        self.assertEqual(len(self.proposals), 3)
         self.assertEqual(self.catalog_path.read_bytes(), before)
 
     def test_feed_failure_does_not_hide_other_feeds(self):
@@ -126,7 +120,7 @@ class ReleaseTests(unittest.TestCase):
         self.save_catalog()
         result, feeds = self.run_check()
         self.assertEqual(result, 1)
-        self.assertEqual([feed["status"] for feed in feeds], ["failed", "ticket_created", "ticket_created", "unavailable"])
+        self.assertEqual([feed["status"] for feed in feeds], ["failed", "ticket_proposed", "ticket_proposed", "unavailable"])
         self.assertIn("checker_stderr", feeds[0])
 
     def test_current_version_does_not_create_ticket(self):
@@ -135,7 +129,7 @@ class ReleaseTests(unittest.TestCase):
         result, feeds = self.run_check()
         self.assertEqual(result, 0)
         self.assertEqual(feeds[0]["status"], "current")
-        self.assertEqual(len(self.tickets.issues), 2)
+        self.assertEqual(len(self.proposals), 2)
 
     def test_npm_prerelease_latest_is_failed_not_current(self):
         source = self.worker / "claude-listing.json"
@@ -145,86 +139,14 @@ class ReleaseTests(unittest.TestCase):
         result, feeds = self.run_check()
         self.assertEqual(result, 1)
         self.assertEqual(feeds[1]["status"], "failed")
-        self.assertEqual(len(self.tickets.issues), 2)
+        self.assertEqual(len(self.proposals), 2)
 
     def test_archive_failure_does_not_file_incomplete_pins(self):
         (self.worker / "codex.tgz").write_bytes(b"invalid archive")
         result, feeds = self.run_check()
         self.assertEqual(result, 1)
         self.assertEqual(feeds[0]["status"], "failed")
-        self.assertEqual(len(self.tickets.issues), 2)
-
-    def test_issue_failure_is_failed_not_current(self):
-        with patch.object(self.tickets, "create", side_effect=OSError("issues unavailable")):
-            result, feeds = self.run_check()
-        self.assertEqual(result, 1)
-        self.assertEqual([feed["status"] for feed in feeds[:3]], ["failed"] * 3)
-
-    def test_closed_tickets_and_pagination_are_included(self):
-        tickets = monitor.Tickets("".join(["test", "-value"]))
-        first = [{"body": f"issue {number}", "state": "closed"} for number in range(100)]
-        second = [{"body": "<!-- harness-cli-bump:codex:0.177.3 -->", "state": "closed"}]
-        with patch.object(tickets, "request", side_effect=[first, second]) as request:
-            self.assertIn("harness-cli-bump:codex:0.177.3", tickets.markers())
-        self.assertEqual([call.args[0] for call in request.call_args_list],
-                         ["issues?state=all&per_page=100&page=1", "issues?state=all&per_page=100&page=2"])
-
-    def run_main(self, env):
-        argv = ["schedule-harness-releases.py", "--worker", str(self.worker), "--report", str(self.report)]
-        stderr = io.StringIO()
-        with patch.object(monitor.sys, "argv", argv), \
-                patch.object(monitor.subprocess, "check_output", return_value=REVISION + "\n"), \
-                patch.dict(os.environ, env, clear=True), \
-                patch.object(monitor.urllib.request, "urlopen") as urlopen, \
-                patch.object(monitor.subprocess, "run") as checker, \
-                contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
-            result = monitor.main()
-        return result, stderr.getvalue(), json.loads(self.report.read_text()), urlopen, checker
-
-    def test_missing_or_empty_credential_fails_before_any_request(self):
-        for env in ({}, {"GH_TOKEN": ""}, {"GH_TOKEN": "  \n"}):
-            result, stderr, report, urlopen, checker = self.run_main(env)
-            self.assertEqual(result, 2)
-            urlopen.assert_not_called()
-            checker.assert_not_called()
-            self.assertEqual(report["feeds"], [])
-            self.assertEqual(report["prerequisite"]["status"], "missing")
-            self.assertEqual(report["prerequisite"]["name"], "HARNESS_RELEASE_ISSUES_TOKEN")
-            self.assertIn("HARNESS_RELEASE_ISSUES_TOKEN", stderr)
-            self.assertEqual(len(self.tickets.issues), 0)
-
-    def test_issues_401_fails_before_feed_checks_without_leaking_credential(self):
-        value = "".join(["test", "-credential-value"])
-        error = urllib.error.HTTPError("https://api.github.com/x", 401, "Unauthorized", {}, None)
-        argv = ["schedule-harness-releases.py", "--worker", str(self.worker), "--report", str(self.report)]
-        stderr = io.StringIO()
-        with patch.object(monitor.sys, "argv", argv), \
-                patch.object(monitor.subprocess, "check_output", return_value=REVISION + "\n"), \
-                patch.dict(os.environ, {"GH_TOKEN": value}, clear=True), \
-                patch.object(monitor.urllib.request, "urlopen", side_effect=error) as urlopen, \
-                patch.object(monitor.subprocess, "run") as checker, \
-                contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
-            result = monitor.main()
-        report_text = self.report.read_text()
-        self.assertEqual(result, 2)
-        self.assertEqual(urlopen.call_count, 1)
-        checker.assert_not_called()
-        report = json.loads(report_text)
-        self.assertEqual(report["feeds"], [])
-        self.assertEqual(report["prerequisite"]["status"], "rejected")
-        self.assertEqual(report["prerequisite"]["http_status"], 401)
-        self.assertIn("HARNESS_RELEASE_ISSUES_TOKEN", stderr.getvalue())
-        for text in (report_text, stderr.getvalue()):
-            self.assertNotIn(value, text)
-            self.assertNotIn("Bearer", text)
-            self.assertNotIn("Authorization", text)
-
-    def test_non_401_issues_error_is_not_reported_as_credential_failure(self):
-        tickets = monitor.Tickets("".join(["test", "-value"]))
-        error = urllib.error.HTTPError("https://api.github.com/x", 500, "Server Error", {}, None)
-        with patch.object(monitor.urllib.request, "urlopen", side_effect=error):
-            with self.assertRaises(urllib.error.HTTPError):
-                tickets.request("issues")
+        self.assertEqual(len(self.proposals), 2)
 
     def test_schedule_pins_worker_and_publishes_status(self):
         workflow = (SCRIPTS.parent / ".github/workflows/harness-releases.yml").read_text()
@@ -233,7 +155,85 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("schedule-harness-releases.py --worker worker", workflow)
         self.assertIn("if: always()", workflow)
         self.assertIn("cancel-in-progress: false", workflow)
-        self.assertIn("secrets.HARNESS_RELEASE_ISSUES_TOKEN", workflow)
+        self.assertIn("name: harness-release-proposals", workflow)
+        self.assertIn("contents: read", workflow)
+        self.assertNotIn("HARNESS_RELEASE_ISSUES_TOKEN", workflow)
+        self.assertNotIn("GH_TOKEN", workflow)
+        self.assertNotIn("issues:", workflow)
+
+    def test_scripts_have_no_github_issues_api_or_secret(self):
+        for name in ("schedule-harness-releases.py", "file-harness-release-tasks.py"):
+            text = (SCRIPTS / name).read_text()
+            for forbidden in ("HARNESS_RELEASE_ISSUES_TOKEN", "api.github.com", "urllib", "GH_TOKEN", "Bearer"):
+                self.assertNotIn(forbidden, text, name)
+
+    def test_main_needs_no_credential_and_exits_zero_for_new_releases(self):
+        argv = ["schedule-harness-releases.py", "--worker", str(self.worker), "--report", str(self.report)]
+        with patch.object(monitor.sys, "argv", argv), \
+                patch.object(monitor.subprocess, "check_output", return_value=REVISION + "\n"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            result = monitor.main()
+        self.assertEqual(result, 0)
+        self.assertEqual(len(json.loads(self.report.read_text())["proposals"]), 3)
+
+
+class FilingTests(unittest.TestCase):
+    def proposal(self, name="codex", version="1.2.3"):
+        return {"harness": name, "version": version, "title": f"Bump {name}", "body": "body text",
+                "acceptance_checks": ["check one", "check two"], "worker_revision": REVISION,
+                "dedupe_label": f"harness-cli-bump:{name}:{version}"}
+
+    def write(self, data):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "report.json"
+        path.write_text(json.dumps(data))
+        return path
+
+    def test_params_are_task_create_ready_with_dedupe_label(self):
+        params = filing.task_params(self.proposal())
+        self.assertEqual(params["project_id"], "247ad3c0-d889-5a0c-9f00-7c5e72b157af")
+        self.assertEqual(params["labels"], ["harness-cli-bump:codex:1.2.3"])
+        self.assertEqual(params["title"], "Bump codex")
+        self.assertEqual(params["acceptance_criteria"], "- check one\n- check two")
+        self.assertEqual(params["operation_id"], filing.task_params(self.proposal())["operation_id"])
+        self.assertNotEqual(params["operation_id"], filing.task_params(self.proposal(version="1.2.4"))["operation_id"])
+        json.dumps(params)
+
+    def test_main_prints_one_object_per_proposal(self):
+        path = self.write({"proposals": [self.proposal(), self.proposal("claude", "2.0.0")]})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(filing.main([str(path)]), 0)
+        decoder, text, found = json.JSONDecoder(), out.getvalue(), []
+        while text.strip():
+            obj, end = decoder.raw_decode(text.lstrip())
+            found.append(obj)
+            text = text.lstrip()[end:]
+        self.assertEqual([item["labels"][0] for item in found],
+                         ["harness-cli-bump:codex:1.2.3", "harness-cli-bump:claude:2.0.0"])
+
+    def test_no_proposals_prints_nothing(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(filing.main([str(self.write({"proposals": []}))]), 0)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_invalid_reports_fail(self):
+        bad = self.proposal()
+        bad["dedupe_label"] = "harness-cli-bump:codex:9.9.9"
+        for data in ({"feeds": []}, {"proposals": [bad]}, {"proposals": [dict(self.proposal(), acceptance_checks=[])]}):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(filing.main([str(self.write(data))]), 1)
+
+    def test_filing_script_roundtrips_real_proposal_without_credential(self):
+        with patch.dict(os.environ, {}, clear=True):
+            params = filing.task_params(monitor.proposal(
+                {"name": "codex", "cli_version": "0.0.1", "bundle": {"member": "m"},
+                 "release_feed": {"url": "https://example.invalid/feed"}},
+                {"cli_version": "0.2.0", "bundle": {"url": "https://example.invalid/a.tgz"}}, REVISION))
+        self.assertEqual(params["labels"], ["harness-cli-bump:codex:0.2.0"])
+        self.assertIn("harness-cli-bump:codex:0.2.0", params["body"])
 
 
 if __name__ == "__main__":
