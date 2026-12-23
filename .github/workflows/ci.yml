@@ -23,6 +23,8 @@ jobs:
       - run: cargo fmt --all --check
       - name: Test harness release monitoring offline
         run: python3 -B -m unittest discover -s scripts/tests -p test_harness_releases.py -v
+      - name: Check the self-healing runbooks offline
+        run: python3 -B -m unittest discover -s scripts/tests -p test_self_healing_runbooks.py -v
       - run: cargo test --locked --workspace
       - name: Exercise the PostgreSQL adapter and administration CLI
         run: crates/aq-playbooks-postgres/scripts/test-postgres.sh

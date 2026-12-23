@@ -1,0 +1,202 @@
+{
+  "about": "Every command and Settings key docs/operations/self-healing names, and where it exists. Checked by scripts/tests/test_self_healing_runbooks.py.",
+  "sources": {
+    "main": {
+      "project": "aq-server",
+      "revision": "c21d9e68e338033d69dc532e4b8d1eadf86c57f4"
+    },
+    "add07564": {
+      "project": "aq-server",
+      "task": "add07564-d864-4d06-b8ab-bf8dd8e79625",
+      "branch": "aq/add07564-d864-4d06-b8ab-bf8dd8e79625",
+      "pull_request": 1039,
+      "inventory_comment": "de5c4b88-f508-4602-8e6a-07b98d10eeb4"
+    },
+    "aq-host-2.14.0": {
+      "project": "aq-playbooks",
+      "path": "contracts/aq-host-2.14.0/registry.json"
+    }
+  },
+  "commands": {
+    "attempt.abandon": {
+      "source": "main"
+    },
+    "attempt.cancel": {
+      "source": "main"
+    },
+    "attempt.settle_external": {
+      "source": "main"
+    },
+    "attempt.show": {
+      "source": "main"
+    },
+    "judgment.assess": {
+      "source": "aq-host-2.14.0",
+      "note": "host-catalog command; add07564 records its labels.criteria as a result review"
+    },
+    "question.show": {
+      "source": "main"
+    },
+    "result.delivery.merged": {
+      "source": "main"
+    },
+    "result.list": {
+      "source": "main"
+    },
+    "result.review.list": {
+      "source": "main"
+    },
+    "result.review.show": {
+      "source": "main"
+    },
+    "result.show": {
+      "source": "main"
+    },
+    "server.deploy": {
+      "source": "main"
+    },
+    "server.deployment": {
+      "source": "main"
+    },
+    "server.release_checks": {
+      "source": "main"
+    },
+    "server.restart": {
+      "source": "main"
+    },
+    "server.status": {
+      "source": "main"
+    },
+    "settings.get": {
+      "source": "main"
+    },
+    "supervisor.escalate": {
+      "source": "main"
+    },
+    "supervisor.owner_escalate": {
+      "source": "main"
+    },
+    "supervisor.post": {
+      "source": "main"
+    },
+    "task.cancel": {
+      "source": "main"
+    },
+    "task.comment.add": {
+      "source": "main"
+    },
+    "task.create": {
+      "source": "main"
+    },
+    "task.delivery.hold": {
+      "source": "main"
+    },
+    "task.dependency.add": {
+      "source": "main"
+    },
+    "task.dependency.cross_project.add": {
+      "source": "main"
+    },
+    "task.edit": {
+      "source": "main"
+    },
+    "task.history": {
+      "source": "main"
+    },
+    "task.list": {
+      "source": "main"
+    },
+    "task.reprioritize": {
+      "source": "main"
+    },
+    "task.work": {
+      "source": "main"
+    },
+    "wait.list": {
+      "source": "main"
+    },
+    "worker.hold_diagnosis.request": {
+      "source": "main"
+    },
+    "worker.hold_diagnosis.show": {
+      "source": "main"
+    },
+    "worker.list": {
+      "source": "main"
+    },
+    "worker.rollout.show": {
+      "source": "add07564",
+      "note": "read-only, {operation}"
+    },
+    "worker.rollout.start": {
+      "source": "add07564",
+      "note": "grant server.admin, owner_only; operation_id, canary_node_id (required), revision (40-hex), reason; rolls back automatically"
+    },
+    "worker.slot.recover": {
+      "source": "add07564",
+      "note": "owner_write; node_id, kind slot_recover_archive_v1, slot, archive_id"
+    },
+    "worker.slot.release": {
+      "source": "main"
+    }
+  },
+  "settings": {
+    "global.documents.global_supervisor": {
+      "source": "main"
+    },
+    "global.documents.project_supervisor": {
+      "source": "main"
+    },
+    "global.supervisor_limits": {
+      "source": "main"
+    },
+    "global.supervisor_limits.digest_dependency_wait_ms": {
+      "source": "add07564"
+    },
+    "global.supervisor_limits.digest_interval_ms": {
+      "source": "main"
+    },
+    "global.supervisor_limits.repair_evidence_rows": {
+      "source": "add07564"
+    },
+    "global.supervisor_limits.repair_failure_count": {
+      "source": "add07564"
+    },
+    "global.supervisor_limits.repair_failure_window_ms": {
+      "source": "add07564"
+    },
+    "global.supervisor_limits.repair_no_progress_ms": {
+      "source": "add07564"
+    },
+    "global.supervisor_limits.repair_project": {
+      "source": "add07564",
+      "note": "owner-write"
+    },
+    "global.supervisor_limits.repair_tasks_per_tick": {
+      "source": "add07564"
+    },
+    "global.supervisor_limits.repair_workspace_projects": {
+      "source": "add07564",
+      "note": "owner-write"
+    },
+    "global.supervisor_limits.server_control_cooldown_ms": {
+      "source": "main"
+    },
+    "global.supervisor_limits.server_control_health_timeout_ms": {
+      "source": "main"
+    },
+    "global.supervisor_limits.server_control_timeout_ms": {
+      "source": "main"
+    },
+    "global.supervisor_limits.server_deploy_enabled": {
+      "source": "main"
+    },
+    "global.swarm": {
+      "source": "main"
+    },
+    "global.swarm.limits.result_review_window_ms": {
+      "source": "add07564",
+      "note": "swarm limits; default 30 days, 0 disables"
+    }
+  }
+}
