@@ -8,9 +8,11 @@ report is filed as AQ tasks by a supervisor (scripts/file-harness-release-tasks.
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+import time
 
 WORKER_REPOSITORY = "aq-platform/aq-worker"
 
@@ -30,6 +32,59 @@ ACCEPTANCE_CHECKS = [
     "Require operator rollout of matching server/worker and immutable sandbox/helper "
     "bundles, fresh worker-launched session verification and retained rollback assets.",
 ]
+
+
+# Transient upstream feed errors (HTTP 5xx, 429, 403 rate limit) are retried a
+# bounded number of times; everything else fails on the first attempt.
+MAX_ATTEMPTS = 3
+BACKOFF_SECONDS = (10, 30)
+MAX_TOTAL_WAIT_SECONDS = 120
+HTTP_ERROR = re.compile(r"HTTP Error (\d{3}): ?(.*)")
+RETRY_AFTER = re.compile(r"retry-after:\s*(\d+)", re.IGNORECASE)
+RATE_LIMIT_RESET = re.compile(r"x-ratelimit-reset:\s*(\d+)", re.IGNORECASE)
+
+
+def transient(stderr):
+    """True when the checker's last reported HTTP error is a transient feed error."""
+    matches = HTTP_ERROR.findall(stderr or "")
+    if not matches:
+        return False
+    code, message = int(matches[-1][0]), matches[-1][1]
+    return code >= 500 or code == 429 or (code == 403 and "rate limit" in message.lower())
+
+
+def retry_delay(stderr, retry, remaining):
+    """Backoff before retry number `retry`; a server hint is honored only within the bound."""
+    delay = BACKOFF_SECONDS[min(retry, len(BACKOFF_SECONDS) - 1)]
+    hint = None
+    if match := RETRY_AFTER.search(stderr or ""):
+        hint = int(match.group(1))
+    elif match := RATE_LIMIT_RESET.search(stderr or ""):
+        hint = max(0, int(match.group(1)) - int(time.time()))
+    if hint is not None and hint <= remaining:
+        delay = max(delay, hint)
+    return min(delay, remaining)
+
+
+def run_checker(command):
+    """Run the checker, retrying transient feed errors; returns (result, attempts).
+
+    A final CalledProcessError carries the attempt count as `attempts`.
+    """
+    waited = 0
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            return subprocess.run(command, capture_output=True, text=True, check=True), attempt
+        except subprocess.CalledProcessError as error:
+            error.attempts = attempt
+            if attempt == MAX_ATTEMPTS or not transient(error.stderr):
+                raise
+            delay = retry_delay(error.stderr, attempt - 1, MAX_TOTAL_WAIT_SECONDS - waited)
+            print(f"transient feed error (attempt {attempt}/{MAX_ATTEMPTS}); retrying in {delay}s",
+                  file=sys.stderr, flush=True)
+            time.sleep(delay)
+            waited += delay
+    raise AssertionError("unreachable")
 
 
 def proposal(harness, update, revision):
@@ -81,18 +136,16 @@ def check(worker, revision, report):
     proposals = []
     for harness in catalog["harnesses"]:
         name = harness["name"]
-        record = {"harness": name, "pinned": harness["cli_version"]}
+        record = {"harness": name, "pinned": harness["cli_version"], "attempts": 0}
         try:
             # Separate invocations keep a broken feed from hiding other results.
             # Only this temporary projection is passed to the upstream CLI.
             with tempfile.TemporaryDirectory(prefix="harness-release-") as scratch:
                 projection = Path(scratch) / "catalog.json"
                 projection.write_text(json.dumps(dict(catalog, harnesses=[harness])))
-                result = subprocess.run(
+                result, record["attempts"] = run_checker(
                     [sys.executable, "-B", str(worker / "scripts/harness-release-check.py"),
-                     "--catalog", str(projection)],
-                    capture_output=True, text=True, check=True,
-                )
+                     "--catalog", str(projection)])
             print(result.stdout, end="", flush=True)
             if not harness.get("release_feed"):
                 record.update(status="unavailable", reason="No qualified public stable feed")
@@ -117,6 +170,7 @@ def check(worker, revision, report):
             record.update(status="failed", reason=str(error))
             if isinstance(error, subprocess.CalledProcessError):
                 record["checker_stderr"] = error.stderr
+                record["attempts"] = getattr(error, "attempts", record["attempts"])
         records.append(record)
         print(json.dumps(record), flush=True)
     report.write_text(json.dumps(
