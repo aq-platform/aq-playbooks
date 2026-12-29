@@ -123,6 +123,69 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual([feed["status"] for feed in feeds], ["failed", "ticket_proposed", "ticket_proposed", "unavailable"])
         self.assertIn("checker_stderr", feeds[0])
 
+    def run_with_codex_errors(self, errors):
+        """Fail the codex checker invocation with `errors` (stderr texts) before delegating."""
+        actual_run = monitor.subprocess.run
+        remaining = list(errors)
+        calls = []
+
+        def stub(command, **kwargs):
+            catalog = json.loads(Path(command[command.index("--catalog") + 1]).read_text())
+            name = catalog["harnesses"][0]["name"]
+            calls.append(name)
+            if name == "codex" and remaining:
+                raise monitor.subprocess.CalledProcessError(1, command, "", remaining.pop(0))
+            return actual_run(command, **kwargs)
+
+        with patch.object(monitor.subprocess, "run", side_effect=stub), \
+                patch.object(monitor.time, "sleep") as sleep, \
+                contextlib.redirect_stderr(io.StringIO()):
+            result, feeds = self.run_check()
+        return result, feeds, calls, [call.args[0] for call in sleep.call_args_list]
+
+    def test_transient_feed_error_then_success_is_reported_normally(self):
+        result, feeds, calls, sleeps = self.run_with_codex_errors([
+            "urllib.error.HTTPError: HTTP Error 504: Gateway Timeout\n",
+            "urllib.error.HTTPError: HTTP Error 403: rate limit exceeded\n",
+        ])
+        self.assertEqual(result, 0)
+        self.assertEqual(calls.count("codex"), 3)
+        self.assertEqual(feeds[0]["status"], "ticket_proposed")
+        self.assertEqual(feeds[0]["attempts"], 3)
+        self.assertEqual([feed["attempts"] for feed in feeds[1:]], [1, 1, 1])
+        self.assertEqual(len(self.proposals), 3)
+        self.assertEqual(len(sleeps), 2)
+        self.assertLessEqual(sum(sleeps), monitor.MAX_TOTAL_WAIT_SECONDS)
+
+    def test_transient_feed_error_on_every_attempt_still_fails(self):
+        result, feeds, calls, sleeps = self.run_with_codex_errors(
+            ["urllib.error.HTTPError: HTTP Error 502: Bad Gateway\n"] * 5)
+        self.assertEqual(result, 1)
+        self.assertEqual(calls.count("codex"), monitor.MAX_ATTEMPTS)
+        self.assertEqual((feeds[0]["status"], feeds[0]["attempts"]), ("failed", 3))
+        self.assertIn("HTTP Error 502", feeds[0]["checker_stderr"])
+        self.assertIn("reason", feeds[0])
+        self.assertEqual(len(sleeps), 2)
+        self.assertLessEqual(sum(sleeps), monitor.MAX_TOTAL_WAIT_SECONDS)
+        self.assertEqual([feed["status"] for feed in feeds[1:]], ["ticket_proposed", "ticket_proposed", "unavailable"])
+
+    def test_non_transient_feed_error_is_not_retried(self):
+        for stderr in ("urllib.error.HTTPError: HTTP Error 404: Not Found\n",
+                       "urllib.error.HTTPError: HTTP Error 403: Forbidden\n",
+                       "ValueError: release feed has no stable platform asset\n"):
+            result, feeds, calls, sleeps = self.run_with_codex_errors([stderr])
+            self.assertEqual(result, 1, stderr)
+            self.assertEqual(calls.count("codex"), 1, stderr)
+            self.assertEqual((feeds[0]["status"], feeds[0]["attempts"]), ("failed", 1))
+            self.assertEqual(sleeps, [])
+
+    def test_retry_hint_is_honored_only_within_bound(self):
+        self.assertEqual(monitor.retry_delay("Retry-After: 50", 0, 120), 50)
+        self.assertEqual(monitor.retry_delay("Retry-After: 3600", 0, 120), monitor.BACKOFF_SECONDS[0])
+        self.assertEqual(monitor.retry_delay("", 1, 5), 5)
+        self.assertTrue(monitor.transient("HTTP Error 429: Too Many Requests"))
+        self.assertFalse(monitor.transient("HTTP Error 403: Forbidden"))
+
     def test_current_version_does_not_create_ticket(self):
         self.harnesses[0]["cli_version"] = "0.177.3"
         self.save_catalog()
